@@ -15,6 +15,7 @@ import (
 	"github.com/barockok/brojev/internal/jev"
 	"github.com/barockok/brojev/internal/llm"
 	"github.com/barockok/brojev/internal/page"
+	"github.com/barockok/brojev/internal/recaptcha"
 	"github.com/barockok/brojev/internal/turnstile"
 )
 
@@ -60,6 +61,8 @@ type Outcome struct {
 	// Turnstile is the last widget state seen by the loop. A solved widget is
 	// resolved inside brojev; an unresolved one is reported, not retried.
 	Turnstile *turnstile.Status `json:"turnstile,omitempty"`
+	// Recaptcha is the last reCAPTCHA state that was handled or failed.
+	Recaptcha *recaptcha.Status `json:"recaptcha,omitempty"`
 	URL       string            `json:"url"`
 	Title     string            `json:"title"`
 	Snapshot  string            `json:"snapshot,omitempty"`
@@ -114,6 +117,7 @@ func (r *Runner) Run(ctx context.Context, t Task) (*Outcome, error) {
 		if p != nil {
 			if s, err := p.Snapshot(ctx, page.SnapshotOptions{MaxText: 3000}); err == nil {
 				s.Turnstile = out.Turnstile
+				s.Recaptcha = out.Recaptcha
 				out.URL, out.Title, out.Snapshot = s.URL, s.Title, s.String()
 			}
 		}
@@ -148,6 +152,11 @@ func (r *Runner) Run(ctx context.Context, t Task) (*Outcome, error) {
 			return finish(p, "error", "snapshot: "+err.Error())
 		}
 		snap.Turnstile = ts
+		rc := p.EnsureRecaptcha(ctx)
+		snap.Recaptcha = rc
+		if rc.Line() != "" {
+			out.Recaptcha = rc
+		}
 		if ts != nil && ts.Detected {
 			out.Turnstile = ts
 			if ts.State == turnstile.StateInterstitial {
