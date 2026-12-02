@@ -84,7 +84,8 @@ motorcycle cell in the 4x4, two noisy "car" tiles.
 - Only the checkbox widget on Google's demo. Invisible v2, Enterprise and v3
   were not tried.
 - Cost is higher than a solver service: $0.003 to $0.009 per headed solve
-  against about $0.001 at CapSolver.
+  against $0.0008 at CapSolver (reCAPTCHA v2, "$0.8 / 1k" on its product page,
+  read 2026-12-02; its pricing page returned 404).
 
 ## Recommendation
 
