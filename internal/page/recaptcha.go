@@ -250,7 +250,6 @@ func (p *Page) ensureRecaptcha(ctx context.Context, o recaptchaOptions) *recaptc
 		reasons = append(reasons, "sitekey missing")
 	default:
 		st.SolverUsed = true
-		st.CostUSD += recaptcha.CostUSD(w.a.Enterprise)
 		token, err := o.Solver.Solve(ctx, recaptcha.Target{
 			URL: fs[0].URL, Sitekey: w.a.Sitekey, Enterprise: w.a.Enterprise, Invisible: w.a.Invisible,
 		})
@@ -258,6 +257,8 @@ func (p *Page) ensureRecaptcha(ctx context.Context, o recaptchaOptions) *recaptc
 		case err != nil:
 			reasons = append(reasons, "solver failed: "+err.Error())
 		default:
+			// CapSolver bills successful solves only.
+			st.CostUSD += recaptcha.CostUSD(w.a.Enterprise)
 			if err := p.injectRecaptchaToken(ctx, token); err != nil {
 				reasons = append(reasons, "token injection failed: "+err.Error())
 			} else {
@@ -322,9 +323,10 @@ func sleepCtx(ctx context.Context, d time.Duration) {
 	}
 }
 
-// injectRecaptchaToken fills every response textarea and calls the widget
-// callback, found from data-callback or from ___grecaptcha_cfg.clients. It
-// runs in the page's main world, where those names live.
+// injectRecaptchaToken fills every response textarea, parks an open challenge
+// and calls the widget callback, found from data-callback or from
+// ___grecaptcha_cfg.clients. It runs in the page's main world, where those
+// names live.
 func (p *Page) injectRecaptchaToken(ctx context.Context, token string) error {
 	js := fmt.Sprintf(`(() => {
   const token = %s;
@@ -367,6 +369,14 @@ func (p *Page) injectRecaptchaToken(ctx context.Context, token string) error {
       return null;
     };
     for (const id of Object.keys(cfg.clients)) { cb = walk(cfg.clients[id], 0); if (cb) break; }
+  }
+  // An open challenge sits in a wrapper under <body> that also holds a
+  // full-page backdrop catching every click. The widget never learns about
+  // this token, so park the wrapper the way Google does when it closes.
+  for (const f of document.querySelectorAll('iframe[src*="/recaptcha/"][src*="/bframe"]')) {
+    let d = f;
+    while (d.parentElement && d.parentElement !== document.body) d = d.parentElement;
+    if (d !== f && d.parentElement === document.body) { d.style.visibility = 'hidden'; d.style.top = '-10000px'; }
   }
   let called = false;
   if (cb) { try { cb(token); called = true; } catch (e) {} }

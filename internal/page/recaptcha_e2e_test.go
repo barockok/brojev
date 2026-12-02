@@ -63,6 +63,7 @@ func onlyKeys(m map[int]bool) []int {
 
 type rcFakeSolver struct {
 	token string
+	err   error
 	got   recaptcha.Target
 	calls int
 }
@@ -70,7 +71,7 @@ type rcFakeSolver struct {
 func (f *rcFakeSolver) Solve(ctx context.Context, t recaptcha.Target) (string, error) {
 	f.calls++
 	f.got = t
-	return f.token, nil
+	return f.token, f.err
 }
 
 func rcOpts(v recaptchaVisual) recaptchaOptions {
@@ -344,6 +345,30 @@ func TestRecaptchaSolverAfterVisualFailure(t *testing.T) {
 	}
 	if pageToken(t, p, ctx) != "solver-token" {
 		t.Fatal("token not injected")
+	}
+	// The open challenge covers the page with a click-catching backdrop: it
+	// must be parked once the token is in.
+	fs2, err := p.frames(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := findRecaptcha(fs2); w == nil || p.rcOpen(ctx, fs2, w) {
+		t.Fatal("the challenge is still open after the solver token")
+	}
+}
+
+// A solver that fails costs nothing: CapSolver bills successful solves only.
+func TestRecaptchaSolverFailureCostsNothing(t *testing.T) {
+	p, ctx := open(t, "/recaptcha-stuck")
+	o := rcOpts(nil)
+	o.ClickWait = 700 * time.Millisecond
+	o.Solver = &rcFakeSolver{err: errors.New("no balance")}
+	st := p.ensureRecaptcha(ctx, o)
+	if st == nil || st.State != recaptcha.StateUnresolved || !st.SolverUsed || st.CostUSD != 0 {
+		t.Fatalf("status: %+v", st)
+	}
+	if !strings.Contains(st.Reason, "no balance") {
+		t.Fatalf("reason = %q", st.Reason)
 	}
 }
 
