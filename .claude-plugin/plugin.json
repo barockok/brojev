@@ -32,7 +32,7 @@
     "capsolver_api_key": {
       "type": "string",
       "title": "CapSolver API key (optional)",
-      "description": "Turnstile fallback only: when the in-page attempt fails, brojev sends the page URL, sitekey, action and cdata to CapSolver (about $0.0012 per solve) and injects the returned token. Leave empty to keep resolution in-page only.",
+      "description": "Captcha fallback only: when the in-page attempt fails, brojev sends the page URL and sitekey (for Turnstile also action and cdata) to CapSolver and injects the returned token. About $0.0012 per Turnstile solve and $0.0008 per reCAPTCHA v2 solve. Leave empty to keep resolution in-page (and, for reCAPTCHA, the Jev image grid).",
       "sensitive": true
     },
     "jev_provider": {

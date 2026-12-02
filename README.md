@@ -84,10 +84,11 @@ brojev runs locally. What leaves your machine:
 | Jev, through OpenRouter (`openrouter.ai`) to TypeSafe, or `api.typesafe.ai` directly with a TypeSafe key | the goal, the `values` you pass, the page URL, title and snapshot (element roles, names, field values, visible text; password values are masked) | each `run` step |
 | Helper model on OpenRouter | the goal, the target field and the snapshot | only when `run` must write field text you did not provide, or with `answer` |
 | Jev with an image (`TURNSTILE_VISUAL=jev`) | a clipped PNG around the Turnstile widget | only when the in-page click fails and the visual phase is enabled |
-| CapSolver (`api.capsolver.com`) | page URL, Turnstile sitekey, `data-action`, `data-cdata` | only when an in-page Turnstile attempt fails and `CAPSOLVER_API_KEY` is set |
+| Jev with images (reCAPTCHA grid) | one PNG of the challenge grid (Google's images only, never the rest of the page) plus one PNG per tile, with the target name from the challenge text | only when a reCAPTCHA v2 image challenge opens and the grid solve is on (`RECAPTCHA_VISUAL=off` turns it off) |
+| CapSolver (`api.capsolver.com`) | page URL, Turnstile sitekey, `data-action`, `data-cdata`; for reCAPTCHA v2 the page URL and sitekey | only when an in-page attempt (Turnstile) or the click and grid solve (reCAPTCHA) fail and `CAPSOLVER_API_KEY` is set |
 | Claude | tool results (snapshots, screenshots, eval output) | every MCP call, as part of your Claude Code conversation |
 
-The primitives (`snapshot`, `click`, ...) call no third-party service unless the Turnstile resolver runs its visual or CapSolver fallback. With a personal Chrome profile (attach mode) the snapshot can contain whatever that page shows, including logged-in content: use a dedicated profile for anything you would not paste into a chat.
+The primitives (`snapshot`, `click`, ...) call no third-party service unless the Turnstile or reCAPTCHA resolver runs its visual or CapSolver fallback. With a personal Chrome profile (attach mode) the snapshot can contain whatever that page shows, including logged-in content: use a dedicated profile for anything you would not paste into a chat.
 
 Local state lives in `~/.brojev` (profiles, downloads, saved cookie/storage state, keys in `env`, daemon log). The daemon listens only on a unix socket readable by your user; launched Chrome exposes its debug port on 127.0.0.1, so other local programs running as you could connect to it while it is open.
 
@@ -101,7 +102,7 @@ brojev detects Turnstile widgets and resolves them itself, on every page call: a
 
 Full-page challenges ("Just a moment...", "Performing security verification") are handled too. Their checkbox sits in a `challenges.cloudflare.com` frame, usually inside a closed shadow root, and they pass by leaving the challenge page rather than by a token. brojev waits up to 8 seconds for that frame through the CDP frame tree (many challenges pass on their own meanwhile), clicks the checkbox inside it, or the frame's left-center when the checkbox is out of reach, and then, with `TURNSTILE_VISUAL=jev`, runs the visual click on a clip around the frame (the middle of the viewport when no frame renders). Success is the challenge page going away. CapSolver is not used here: a form token does not clear a full-page challenge.
 
-The whole attempt is bounded by `TURNSTILE_TIMEOUT_MS` (default 60000), with at most two attempts per widget (or per challenged host) on a page. When a widget is present, replies and snapshots carry one line:
+The whole attempt is bounded by `TURNSTILE_TIMEOUT_MS` (default 60000), `RECAPTCHA_VISUAL` (`off` disables the Jev image-grid solve, which is otherwise on when a Jev key is set), `RECAPTCHA_TIMEOUT_MS` (default 90000), with at most two attempts per widget (or per challenged host) on a page. When a widget is present, replies and snapshots carry one line:
 
 ```
 TURNSTILE: solved
@@ -110,6 +111,24 @@ TURNSTILE: interstitial (full-page Cloudflare challenge; in-page click did not p
 ```
 
 Limits: a full-page challenge that never renders its frame, or that rejects the browser or its IP whatever is clicked, stays unresolved and is reported; `run` then returns `blocked` with the reason. Token injection covers standard form posts; callback-only widgets that never read the response input may stay unresolved. The visual phase was validated against Cloudflare's `3x` key and local widgets through TypeSafe; image routing through OpenRouter is untested. Set `CAPSOLVER_API_KEY` in `~/.brojev/env` or the plugin settings, and `TURNSTILE_VISUAL=jev` in `~/.brojev/env` or the environment, to enable the fallbacks for every session; `brojev doctor` shows what is configured.
+
+## Google reCAPTCHA
+
+brojev detects reCAPTCHA v2 widgets (checkbox, compact and invisible, plain and Enterprise) and resolves them itself, at the same points as Turnstile. The calling agent does not get a captcha step. reCAPTCHA v3 has no interface and nothing to solve in the page, so it is not handled; audio challenges and hCaptcha are not handled either.
+
+1. Checkbox click: brojev clicks "I'm not a robot" with real input through the frame offsets and waits up to 6 seconds for a token (the `g-recaptcha-response` textarea), an open image challenge, or a block notice. Many sessions pass here.
+2. Image grid (on by default when a Jev key is set): when the image challenge opens, brojev sends only the challenge grid, never the page, to Jev: the whole grid and one image per tile, in separate requests. It clicks the tiles Jev picks with real input at jittered points, then presses Verify (or Skip when nothing matches). Refreshing grids ("click verify once there are none left") are re-read after each batch of picks, asking only about the replaced tiles. When Google asks for more ("please select all matching images", "please also check the new images") brojev lowers its bar once and takes the best tile left, or reloads the challenge when there is none. It stops after 6 Verify clicks, 20 Jev asks or the timeout. `RECAPTCHA_VISUAL=off` turns this step off. Cost is about $0.001 per grid read, so $0.003 to $0.009 per headed solve in the spike. brojev prints the reason when Jev cannot take images (no key, or the setting is off).
+3. CapSolver fallback: if the earlier steps fail and `CAPSOLVER_API_KEY` is set, brojev sends the page URL and sitekey to CapSolver (`ReCaptchaV2TaskProxyLess`, or `ReCaptchaV2EnterpriseTaskProxyLess`), fills every `g-recaptcha-response` textarea with the returned token and calls the widget callback (`data-callback`, else the callback registered in `___grecaptcha_cfg`). CapSolver lists reCAPTCHA v2 at about $0.0008 per solve ($0.0010 Enterprise). An invisible widget is handled only once its image challenge is open.
+
+The whole attempt is bounded by `RECAPTCHA_TIMEOUT_MS` (default 90000), with at most two attempts per page and sitekey. Replies and snapshots carry one line only when a widget was handled or could not be (an invisible widget with nothing open, and pages without a widget, show nothing):
+
+```
+RECAPTCHA: solved
+RECAPTCHA: unresolved (grid solve gave up after 6 verifies; CapSolver not configured)
+RECAPTCHA: unresolved (Google blocked this browser: Try again later ...)
+```
+
+Limits: the grid solve works in headed Chrome (9 of 10 attempts in the spike, median 19 seconds) and poorly in headless Chrome (3 of 10: Google trusts a headless browser less and keeps asking again). The spike used fresh profiles, one network address and Google's demo page, so treat the numbers as a guide. If Google shows its "try again later" notice, brojev stops and reports it; repeated attempts from one address make that more likely. Image routing through OpenRouter is untested. Without a Jev key only the checkbox click and CapSolver apply; `brojev doctor` shows whether the grid solve is on.
 
 ## How it works
 
@@ -146,7 +165,7 @@ brojev profile use work [--quit]                 # make it the default; --quit c
 brojev navigate '{"url":"https://example.com","profile":"work"}'   # one call on another profile
 ```
 
-Environment: `BROJEV_HOME` (default `~/.brojev`), `BROJEV_PROFILE` (ad hoc Chrome data dir for the daemon, which then drives only that one and refuses a profile chosen per session; `BROJEV_CHROME_PROFILE` picks a person in it), `BROJEV_PIN_PROFILE` (in the MCP server's env: the only profile that server's agents may use), `BROJEV_HEADLESS=1`, `BROJEV_ATTACH=1` (connect through `chrome://inspect/#remote-debugging` instead of launching with a debug port), `BROJEV_CHROME` (binary path), `BROJEV_CHROME_ARGS` (extra Chrome flags, space separated), `BROJEV_CDP_URL` (DevTools HTTP base of a Chrome you run, e.g. `http://127.0.0.1:9223`: the daemon attaches to it and never launches, quits or relaunches it; choosing or switching profiles is refused; the daemon keeps one idle `about:blank#brojev-guard` tab open, hidden from `tabs`, so the window never closes), `BROJEV_NO_SPAWN=1` (clients never start or replace the daemon and `brojev stop` is refused; they fail if it is not running or runs another version. The daemon itself still accepts `shutdown` from any socket client), `CAPSOLVER_API_KEY` (optional Turnstile fallback), `TURNSTILE_VISUAL` (`jev` adds the image click before CapSolver), `TURNSTILE_TIMEOUT_MS` (default 60000), `TYPESAFE_MODEL`, `JEV_PROVIDER` (`auto`, `openrouter` or `typesafe`), `JEV_ENDPOINT` (Jev URL override), `TEXT_MODEL`, `TEXT_MODEL_BASE_URL`.
+Environment: `BROJEV_HOME` (default `~/.brojev`), `BROJEV_PROFILE` (ad hoc Chrome data dir for the daemon, which then drives only that one and refuses a profile chosen per session; `BROJEV_CHROME_PROFILE` picks a person in it), `BROJEV_PIN_PROFILE` (in the MCP server's env: the only profile that server's agents may use), `BROJEV_HEADLESS=1`, `BROJEV_ATTACH=1` (connect through `chrome://inspect/#remote-debugging` instead of launching with a debug port), `BROJEV_CHROME` (binary path), `BROJEV_CHROME_ARGS` (extra Chrome flags, space separated), `BROJEV_CDP_URL` (DevTools HTTP base of a Chrome you run, e.g. `http://127.0.0.1:9223`: the daemon attaches to it and never launches, quits or relaunches it; choosing or switching profiles is refused; the daemon keeps one idle `about:blank#brojev-guard` tab open, hidden from `tabs`, so the window never closes), `BROJEV_NO_SPAWN=1` (clients never start or replace the daemon and `brojev stop` is refused; they fail if it is not running or runs another version. The daemon itself still accepts `shutdown` from any socket client), `CAPSOLVER_API_KEY` (optional Turnstile and reCAPTCHA v2 fallback), `TURNSTILE_VISUAL` (`jev` adds the image click before CapSolver), `TURNSTILE_TIMEOUT_MS` (default 60000), `TYPESAFE_MODEL`, `JEV_PROVIDER` (`auto`, `openrouter` or `typesafe`), `JEV_ENDPOINT` (Jev URL override), `TEXT_MODEL`, `TEXT_MODEL_BASE_URL`.
 
 ## Shared host daemon
 
@@ -183,7 +202,7 @@ python3 eval/claude_bench.py --config brojev=a.json --config playwright=b.json  
 - Supported on macOS and Linux (arm64, amd64). Windows is not supported yet.
 - Closed shadow roots, canvas apps and OS-level UI need the coordinate and screenshot tools.
 - Jev is weak at numbers and comparisons ("cheapest", counting, date arithmetic): Claude should do those from snapshots and pass exact values.
-- **Cloudflare Turnstile** is detected and resolved automatically (in-page click, the opt-in visual click, then CapSolver when a key is set), and so are full-page Cloudflare challenges (in-page and visual click). A challenge that still does not pass, and other captcha types, go to the user; brojev does not patch fingerprints or spoof browser signals.
+- **Cloudflare Turnstile** is detected and resolved automatically (in-page click, the opt-in visual click, then CapSolver when a key is set), and so are full-page Cloudflare challenges (in-page and visual click). **Google reCAPTCHA v2** is detected and resolved automatically too (checkbox click, then the Jev image-grid solve, then CapSolver when a key is set); the grid solve is reliable in headed Chrome and poor in headless. A challenge that still does not pass, and other captcha types (reCAPTCHA v3 has none to solve, hCaptcha is not handled), go to the user; brojev does not patch fingerprints or spoof browser signals.
 
 ## Credits
 
