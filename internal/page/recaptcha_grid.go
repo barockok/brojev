@@ -15,6 +15,9 @@ import (
 	"sync"
 	"time"
 
+	cdproto "github.com/chromedp/cdproto/cdp"
+	cdppage "github.com/chromedp/cdproto/page"
+
 	"github.com/barockok/brojev/internal/jev"
 	"github.com/barockok/brojev/internal/recaptcha"
 )
@@ -299,6 +302,9 @@ func (p *Page) rcSettled(ctx context.Context, wait, settle time.Duration) (*rcCh
 // 300 px.
 func (p *Page) rcShots(ctx context.Context, c *rcChallenge, o box) (grid, tiles []byte, tileScale float64, err error) {
 	clip := Clip{X: o.X + c.Grid.X, Y: o.Y + c.Grid.Y, W: c.Grid.W, H: c.Grid.H, Scale: 780 / c.Grid.W}
+	// A background tab can stall Page.captureScreenshot on headless Linux
+	// even when focus emulation reports it visible (as for Turnstile).
+	_, _ = cdproto.Call(ctx, p.S, cdppage.BringToFront, cdproto.Empty{})
 	if grid, err = p.ScreenshotClip(ctx, clip); err != nil {
 		return
 	}
