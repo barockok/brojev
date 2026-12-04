@@ -216,6 +216,13 @@ func (p *Page) ensureRecaptcha(ctx context.Context, o recaptchaOptions) *recaptc
 			reasons = append(reasons, "checkbox click failed: "+err.Error())
 		} else {
 			tok, nowOpen := p.rcWaitReveal(ctx, w, o.ClickWait)
+			// A click sent to a frame that has just loaded can be lost. When
+			// nothing happened and the box is still unchecked, click once more.
+			if !tok && !nowOpen && ctx.Err() == nil && !p.rcChecked(ctx, w.anchor) {
+				if err := p.rcClickCheckbox(ctx, w.anchor); err == nil {
+					tok, nowOpen = p.rcWaitReveal(ctx, w, o.ClickWait)
+				}
+			}
 			if tok {
 				return solved()
 			}
@@ -295,6 +302,13 @@ func (p *Page) rcClickCheckbox(ctx context.Context, an *frame) error {
 		}
 		sleepCtx(ctx, 250*time.Millisecond)
 	}
+}
+
+// rcChecked reports whether the checkbox shows as checked.
+func (p *Page) rcChecked(ctx context.Context, an *frame) bool {
+	var ok bool
+	_ = p.eval(ctx, an, `(() => { const e = document.querySelector('#recaptcha-anchor'); return !!e && e.getAttribute('aria-checked') === 'true' })()`, &ok)
+	return ok
 }
 
 // rcWaitReveal polls up to wait for a token or an open challenge.

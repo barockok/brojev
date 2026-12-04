@@ -203,6 +203,19 @@ func TestRecaptchaSquaresGrid(t *testing.T) {
 	}
 }
 
+// A click sent to a frame that has just loaded can be lost: the checkbox is
+// clicked once more when nothing happened.
+func TestRecaptchaCheckboxClickRetried(t *testing.T) {
+	p, ctx := open(t, "/recaptcha-lost")
+	o := rcOpts(nil)
+	o.ClickWait = 700 * time.Millisecond
+	st := p.ensureRecaptcha(ctx, o)
+	wantSolved(t, st)
+	if st.VisualUsed || st.SolverUsed || st.Attempts != 1 {
+		t.Fatalf("status: %+v", st)
+	}
+}
+
 func TestRecaptchaSquaresSkip(t *testing.T) {
 	p, ctx := open(t, "/recaptcha-skip")
 	fv := &fakeGrid{script: func(call int, q *rcQuestion) map[int]float64 { return nil }}

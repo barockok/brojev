@@ -40,8 +40,11 @@ const rcAnchorHTML = `<title>anchor</title>
 <script>
 const s = new URLSearchParams(location.search).get('s');
 const cb = document.getElementById('recaptcha-anchor');
+let clicks = 0;
 cb.addEventListener('click', () => {
+  clicks++;
   if (s === 'stuck') return;
+  if (s === 'lost') { if (clicks > 1) parent.postMessage({t: 'token', v: 'fixture-token'}, '*'); return; }
   if (s === 'pass') { parent.postMessage({t: 'token', v: 'fixture-token'}, '*'); return; }
   parent.postMessage({t: 'open'}, '*');
 });
@@ -140,7 +143,7 @@ addEventListener('message', (e) => {
 </script>`
 
 func init() {
-	for _, s := range []string{"pass", "stuck", "static", "solver", "something", "more", "wrong", "dynamic", "dynmore", "squares", "skip", "block"} {
+	for _, s := range []string{"pass", "lost", "stuck", "static", "solver", "something", "more", "wrong", "dynamic", "dynmore", "squares", "skip", "block"} {
 		fixtures["/recaptcha-"+s] = rcParent(s, "normal")
 	}
 	fixtures["/recaptcha-invisible"] = rcParent("stuck", "invisible")

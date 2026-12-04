@@ -301,6 +301,7 @@ func (p *Page) rcSettled(ctx context.Context, wait, settle time.Duration) (*rcCh
 // that makes every tile at least 320 px, since Jev rejects images under about
 // 300 px.
 func (p *Page) rcShots(ctx context.Context, c *rcChallenge, o box) (grid, tiles []byte, tileScale float64, err error) {
+	before := p.rcViewport(ctx)
 	clip := Clip{X: o.X + c.Grid.X, Y: o.Y + c.Grid.Y, W: c.Grid.W, H: c.Grid.H, Scale: 780 / c.Grid.W}
 	// A background tab can stall Page.captureScreenshot on headless Linux
 	// even when focus emulation reports it visible (as for Turnstile).
@@ -315,7 +316,36 @@ func (p *Page) rcShots(ctx context.Context, c *rcChallenge, o box) (grid, tiles 
 	tileScale = 320 / minSide
 	clip.Scale = tileScale
 	tiles, err = p.ScreenshotClip(ctx, clip)
+	p.rcViewportSettled(ctx, before)
 	return
+}
+
+const rcViewportJS = `[window.innerWidth, window.innerHeight, window.devicePixelRatio].join('x')`
+
+func (p *Page) rcViewport(ctx context.Context) string {
+	v, err := p.Eval(ctx, rcViewportJS)
+	if err != nil {
+		return ""
+	}
+	return string(v)
+}
+
+// rcViewportSettled waits until the viewport is back to what it was before a
+// scaled clip screenshot. Chrome emulates the scale for the capture and
+// restores it a moment later; a click sent in between lands off its target.
+func (p *Page) rcViewportSettled(ctx context.Context, before string) {
+	if before == "" {
+		return
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for stable := 0; stable < 2 && time.Now().Before(deadline) && ctx.Err() == nil; {
+		if p.rcViewport(ctx) == before {
+			stable++
+		} else {
+			stable = 0
+		}
+		sleepCtx(ctx, 60*time.Millisecond)
+	}
 }
 
 // rcClickIn clicks a point in the middle third of r (a rect in the challenge
@@ -482,12 +512,11 @@ func (p *Page) solveRecaptchaGrid(ctx context.Context, o recaptchaOptions) rcGri
 				picks = append(picks, i)
 			}
 		}
-		if len(picks) > 0 {
-			// A click sent right after a clipped screenshot can land a tile
-			// off, so leave the browser a moment to restore its viewport.
-			if since := time.Since(shotAt); since < 500*time.Millisecond {
-				sleepCtx(ctx, 500*time.Millisecond-since)
-			}
+		// A click sent right after a clipped screenshot can land off its
+		// target, so leave the browser a moment to restore its viewport.
+		// This covers the Verify or Skip click when nothing is picked too.
+		if since := time.Since(shotAt); since < 500*time.Millisecond {
+			sleepCtx(ctx, 500*time.Millisecond-since)
 		}
 		for _, i := range picks {
 			if err := p.rcClickIn(ctx, fo, ch.Tiles[i]); err != nil {
