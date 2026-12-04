@@ -17,6 +17,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/barockok/brojev/internal/daemon"
+	"github.com/barockok/brojev/internal/recaptcha"
 	"github.com/barockok/brojev/internal/turnstile"
 )
 
@@ -267,6 +268,7 @@ func renderAction(method string, raw json.RawMessage) string {
 		} `json:"newTabs"`
 		Snapshot  string            `json:"snapshot"`
 		Turnstile *turnstile.Status `json:"turnstile"`
+		Recaptcha *recaptcha.Status `json:"recaptcha"`
 	}
 	if err := json.Unmarshal(raw, &r); err != nil {
 		return string(raw)
@@ -287,6 +289,9 @@ func renderAction(method string, raw json.RawMessage) string {
 		fmt.Fprintf(&b, "note: %s\n", r.Note)
 	}
 	if l := r.Turnstile.Line(); l != "" {
+		b.WriteString(l + "\n")
+	}
+	if l := r.Recaptcha.Line(); l != "" {
 		b.WriteString(l + "\n")
 	}
 	if r.Snapshot != "" {

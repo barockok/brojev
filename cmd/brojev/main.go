@@ -29,6 +29,7 @@ import (
 	"github.com/barockok/brojev/internal/daemon"
 	"github.com/barockok/brojev/internal/jev"
 	"github.com/barockok/brojev/internal/mcpserver"
+	"github.com/barockok/brojev/internal/page"
 )
 
 func main() {
@@ -636,7 +637,7 @@ func doctor() error {
 		fmt.Printf("  [ok  ] %-18s %s set, provider %s (%s)\n", "jev api key", name, jev.Provider(), endpoint)
 	}
 	if key := os.Getenv("CAPSOLVER_API_KEY"); key != "" && !strings.HasPrefix(key, "${") {
-		fmt.Printf("  [ok  ] %-18s configured (Turnstile fallback, about $0.0012 per solve)\n", "capsolver")
+		fmt.Printf("  [ok  ] %-18s configured (Turnstile fallback about $0.0012, reCAPTCHA v2 about $0.0008 per solve)\n", "capsolver")
 	} else {
 		fmt.Printf("  [ok  ] %-18s not configured (in-page only)\n", "capsolver")
 	}
@@ -648,6 +649,16 @@ func doctor() error {
 		}
 	} else {
 		fmt.Printf("  [ok  ] %-18s off (TURNSTILE_VISUAL=jev enables an image click)\n", "turnstile visual")
+	}
+	if ok, note := page.RecaptchaGridAvailable(); ok {
+		_, endpoint, name := jev.KeyFromEnv()
+		msg := fmt.Sprintf("on (Jev via %s; real clicks on the image grid after the checkbox, about $0.005 per solve; works in headed Chrome, poorly in headless)", name)
+		if endpoint == jev.OpenRouterEndpoint {
+			msg += "; image routing through OpenRouter is untested"
+		}
+		fmt.Printf("  [ok  ] %-18s %s\n", "recaptcha grid", msg)
+	} else {
+		fmt.Printf("  [ok  ] %-18s off: %s (the checkbox click and CapSolver still apply)\n", "recaptcha grid", note)
 	}
 	if failed {
 		return fmt.Errorf("some checks failed; logs in %s", daemon.Home())

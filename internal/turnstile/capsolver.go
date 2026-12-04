@@ -14,7 +14,7 @@ import (
 
 const DefaultEndpoint = "https://api.capsolver.com"
 
-// CapSolver is the CapSolver Turnstile client.
+// CapSolver is the CapSolver client. Turnstile and reCAPTCHA share it.
 type CapSolver struct {
 	Key      string
 	Endpoint string
@@ -30,16 +30,9 @@ func NewCapSolver(key string) *CapSolver {
 	}
 }
 
-type capTask struct {
-	Type       string            `json:"type"`
-	WebsiteURL string            `json:"websiteURL"`
-	WebsiteKey string            `json:"websiteKey"`
-	Metadata   map[string]string `json:"metadata,omitempty"`
-}
-
 type capCreate struct {
-	ClientKey string  `json:"clientKey"`
-	Task      capTask `json:"task"`
+	ClientKey string `json:"clientKey"`
+	Task      any    `json:"task"`
 }
 
 type capResult struct {
@@ -48,22 +41,17 @@ type capResult struct {
 }
 
 type capResp struct {
-	ErrorID          int    `json:"errorId"`
-	ErrorCode        string `json:"errorCode"`
-	ErrorDescription string `json:"errorDescription"`
-	Status           string `json:"status"`
-	TaskID           string `json:"taskId"`
-	Solution         *struct {
-		Token string `json:"token"`
-	} `json:"solution"`
+	ErrorID          int            `json:"errorId"`
+	ErrorCode        string         `json:"errorCode"`
+	ErrorDescription string         `json:"errorDescription"`
+	Status           string         `json:"status"`
+	TaskID           string         `json:"taskId"`
+	Solution         map[string]any `json:"solution"`
 }
 
 // Solve creates one AntiTurnstileTaskProxyLess task and polls until it is
 // ready or ctx ends.
 func (c *CapSolver) Solve(ctx context.Context, t Target) (string, error) {
-	if strings.TrimSpace(c.Key) == "" {
-		return "", errors.New("capsolver: API key missing")
-	}
 	if t.URL == "" || t.Sitekey == "" {
 		return "", errors.New("capsolver: websiteURL and websiteKey are required")
 	}
@@ -74,17 +62,37 @@ func (c *CapSolver) Solve(ctx context.Context, t Target) (string, error) {
 	if t.CData != "" {
 		md["cdata"] = t.CData
 	}
-	var created capResp
-	if err := c.post(ctx, "/createTask", capCreate{ClientKey: c.Key, Task: capTask{
-		Type: "AntiTurnstileTaskProxyLess", WebsiteURL: t.URL, WebsiteKey: t.Sitekey, Metadata: md,
-	}}, &created); err != nil {
+	task := map[string]any{"type": "AntiTurnstileTaskProxyLess", "websiteURL": t.URL, "websiteKey": t.Sitekey}
+	if len(md) > 0 {
+		task["metadata"] = md
+	}
+	sol, err := c.SolveTask(ctx, task)
+	if err != nil {
 		return "", err
 	}
+	tok, _ := sol["token"].(string)
+	if tok == "" {
+		return "", errors.New("capsolver: ready without a token")
+	}
+	return tok, nil
+}
+
+// SolveTask creates one task of any type and polls until it is ready or ctx
+// ends. It returns the solution object; each task type names its own fields
+// (Turnstile: token, reCAPTCHA v2: gRecaptchaResponse).
+func (c *CapSolver) SolveTask(ctx context.Context, task any) (map[string]any, error) {
+	if strings.TrimSpace(c.Key) == "" {
+		return nil, errors.New("capsolver: API key missing")
+	}
+	var created capResp
+	if err := c.post(ctx, "/createTask", capCreate{ClientKey: c.Key, Task: task}, &created); err != nil {
+		return nil, err
+	}
 	if created.ErrorID != 0 {
-		return "", apiError("createTask", created)
+		return nil, apiError("createTask", created)
 	}
 	if created.TaskID == "" {
-		return "", errors.New("capsolver: createTask returned no taskId")
+		return nil, errors.New("capsolver: createTask returned no taskId")
 	}
 	poll := c.Poll
 	if poll <= 0 {
@@ -93,20 +101,20 @@ func (c *CapSolver) Solve(ctx context.Context, t Target) (string, error) {
 	for {
 		var res capResp
 		if err := c.post(ctx, "/getTaskResult", capResult{ClientKey: c.Key, TaskID: created.TaskID}, &res); err != nil {
-			return "", err
+			return nil, err
 		}
 		if res.ErrorID != 0 {
-			return "", apiError("getTaskResult", res)
+			return nil, apiError("getTaskResult", res)
 		}
 		if res.Status == "ready" {
-			if res.Solution == nil || res.Solution.Token == "" {
-				return "", errors.New("capsolver: ready without a token")
+			if len(res.Solution) == 0 {
+				return nil, errors.New("capsolver: ready without a solution")
 			}
-			return res.Solution.Token, nil
+			return res.Solution, nil
 		}
 		select {
 		case <-ctx.Done():
-			return "", ctx.Err()
+			return nil, ctx.Err()
 		case <-time.After(poll):
 		}
 	}

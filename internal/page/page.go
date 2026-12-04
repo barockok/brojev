@@ -43,6 +43,8 @@ type Page struct {
 	dialogs   chan struct{} // receives when a dialog opens
 	tsMu      sync.Mutex
 	tsTries   map[string]tsAttempt
+	rcMu      sync.Mutex
+	rcTries   map[string]tsAttempt
 	cancels   []func()
 	ctx       context.Context
 	stop      context.CancelFunc

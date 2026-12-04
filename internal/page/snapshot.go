@@ -11,6 +11,7 @@ import (
 
 	cdproto "github.com/chromedp/cdproto/cdp"
 
+	"github.com/barockok/brojev/internal/recaptcha"
 	"github.com/barockok/brojev/internal/turnstile"
 )
 
@@ -42,6 +43,8 @@ type Snapshot struct {
 	// Turnstile is set by the caller after detection; snapshots do not run
 	// detection themselves, so reading never triggers a solve.
 	Turnstile *turnstile.Status `json:"turnstile,omitempty"`
+	// Recaptcha is set the same way, after EnsureRecaptcha.
+	Recaptcha *recaptcha.Status `json:"recaptcha,omitempty"`
 }
 
 type rawSnap struct {
@@ -196,6 +199,9 @@ func (s *Snapshot) String() string {
 	}
 	fmt.Fprintf(&b, "url: %s\ntitle: %s\n", s.URL, s.Title)
 	if l := s.Turnstile.Line(); l != "" {
+		b.WriteString(l + "\n")
+	}
+	if l := s.Recaptcha.Line(); l != "" {
 		b.WriteString(l + "\n")
 	}
 	fmt.Fprintf(&b, "viewport %gx%g, scroll %g/%g of %g\n", s.Viewport[0], s.Viewport[1], s.Scroll[1], s.Scroll[3]-s.Viewport[1], s.Scroll[3])
