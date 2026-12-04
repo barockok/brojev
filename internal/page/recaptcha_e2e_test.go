@@ -1,8 +1,12 @@
 package page
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"image"
+	"image/color"
+	"image/png"
 	"reflect"
 	"sort"
 	"strings"
@@ -200,6 +204,57 @@ func TestRecaptchaSquaresGrid(t *testing.T) {
 	wantSolved(t, st)
 	if q := fv.asked[0]; q.Rows != 4 || q.Cols != 4 || len(q.Cells) != 16 || q.Target != "a bus" {
 		t.Fatalf("question: %+v", q)
+	}
+}
+
+// The grid is captured unscaled and enlarged in Go: what the reader gets must
+// still meet Jev's size limits, and TileScale must match the tile image.
+func TestRecaptchaShotSizes(t *testing.T) {
+	p, ctx := open(t, "/recaptcha-squares")
+	var gw, tw int
+	var minTile float64
+	fv := &fakeGrid{script: func(call int, q *rcQuestion) map[int]float64 {
+		if call == 1 {
+			if c, err := png.DecodeConfig(bytes.NewReader(q.Grid)); err == nil {
+				gw = c.Width
+			}
+			if c, err := png.DecodeConfig(bytes.NewReader(q.Tiles)); err == nil {
+				tw = c.Width
+			}
+			minTile = q.Cells[0].W * q.TileScale
+			for _, r := range q.Cells {
+				minTile = min(minTile, r.W*q.TileScale, r.H*q.TileScale)
+			}
+		}
+		return picks(5, 6, 9, 10)
+	}}
+	wantSolved(t, p.ensureRecaptcha(ctx, rcOpts(fv)))
+	if gw < 700 || gw > 1568 {
+		t.Fatalf("grid image is %d px wide", gw)
+	}
+	if minTile < 300 || tw > 1568*4 {
+		t.Fatalf("smallest tile is %.0f px (tile image %d px wide)", minTile, tw)
+	}
+}
+
+func TestRecaptchaResize(t *testing.T) {
+	src := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	for i, c := range []color.RGBA{{255, 0, 0, 255}, {0, 255, 0, 255}, {0, 0, 255, 255}, {255, 255, 255, 255}} {
+		src.SetRGBA(i%2, i/2, c)
+	}
+	dst := rcResize(src, 8, 8)
+	if dst.Bounds().Dx() != 8 || dst.Bounds().Dy() != 8 {
+		t.Fatalf("size = %v", dst.Bounds())
+	}
+	// Corners keep their source colour; the middle is a blend.
+	if got := dst.RGBAAt(0, 0); got != (color.RGBA{255, 0, 0, 255}) {
+		t.Fatalf("top-left = %v", got)
+	}
+	if got := dst.RGBAAt(7, 7); got != (color.RGBA{255, 255, 255, 255}) {
+		t.Fatalf("bottom-right = %v", got)
+	}
+	if got := dst.RGBAAt(4, 0); got.R == 0 || got.G == 0 {
+		t.Fatalf("top edge middle is not a blend: %v", got)
 	}
 }
 
