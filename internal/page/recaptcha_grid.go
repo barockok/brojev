@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/draw"
 	"image/png"
+	"math"
 	"math/rand"
 	"net/http"
 	"os"
@@ -297,27 +298,82 @@ func (p *Page) rcSettled(ctx context.Context, wait, settle time.Duration) (*rcCh
 	return nil, box{}, fmt.Errorf("no challenge within %s", wait)
 }
 
-// rcShots captures the grid twice: whole (about 780 px wide), and at a scale
-// that makes every tile at least 320 px, since Jev rejects images under about
-// 300 px.
+// rcShots captures the grid once at its natural size and enlarges it in Go:
+// the whole grid to about 780 px wide, and a copy in which every tile is at
+// least 320 px, since Jev rejects images under about 300 px.
+//
+// It never asks Chrome for a scaled capture. Chrome re-renders the page at
+// the requested scale for that, and on headless Linux clicks sent for a while
+// afterwards land off their targets (seen with the 3.3x scale of 4x4 grids).
 func (p *Page) rcShots(ctx context.Context, c *rcChallenge, o box) (grid, tiles []byte, tileScale float64, err error) {
 	before := p.rcViewport(ctx)
-	clip := Clip{X: o.X + c.Grid.X, Y: o.Y + c.Grid.Y, W: c.Grid.W, H: c.Grid.H, Scale: 780 / c.Grid.W}
+	clip := Clip{X: o.X + c.Grid.X, Y: o.Y + c.Grid.Y, W: c.Grid.W, H: c.Grid.H, Scale: 1}
 	// A background tab can stall Page.captureScreenshot on headless Linux
 	// even when focus emulation reports it visible (as for Turnstile).
 	_, _ = cdproto.Call(ctx, p.S, cdppage.BringToFront, cdproto.Empty{})
-	if grid, err = p.ScreenshotClip(ctx, clip); err != nil {
-		return
+	raw, err := p.ScreenshotClip(ctx, clip)
+	p.rcViewportSettled(ctx, before)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	img, err := png.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return nil, nil, 0, err
 	}
 	minSide := c.Tiles[0].W
 	for _, t := range c.Tiles {
 		minSide = min(minSide, t.W, t.H)
 	}
-	tileScale = 320 / minSide
-	clip.Scale = tileScale
-	tiles, err = p.ScreenshotClip(ctx, clip)
-	p.rcViewportSettled(ctx, before)
-	return
+	natural := float64(img.Bounds().Dx()) / c.Grid.W // image px per CSS px
+	if grid, err = rcEncodeScaled(img, 780/c.Grid.W/natural); err != nil {
+		return nil, nil, 0, err
+	}
+	tileScale = max(natural, 320/minSide)
+	tiles, err = rcEncodeScaled(img, tileScale/natural)
+	return grid, tiles, tileScale, err
+}
+
+// rcEncodeScaled returns img as PNG, enlarged by f (never reduced).
+func rcEncodeScaled(img image.Image, f float64) ([]byte, error) {
+	if f > 1.01 {
+		b := img.Bounds()
+		img = rcResize(img, int(math.Round(float64(b.Dx())*f)), int(math.Round(float64(b.Dy())*f)))
+	}
+	var buf bytes.Buffer
+	err := png.Encode(&buf, img)
+	return buf.Bytes(), err
+}
+
+// rcResize scales img to w x h with bilinear sampling.
+func rcResize(img image.Image, w, h int) *image.RGBA {
+	b := img.Bounds()
+	src := image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
+	draw.Draw(src, src.Bounds(), img, b.Min, draw.Src)
+	sw, sh := b.Dx(), b.Dy()
+	dst := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		fy := (float64(y)+0.5)*float64(sh)/float64(h) - 0.5
+		y0 := int(math.Floor(fy))
+		wy := fy - float64(y0)
+		y1 := min(max(y0+1, 0), sh-1)
+		y0 = min(max(y0, 0), sh-1)
+		for x := 0; x < w; x++ {
+			fx := (float64(x)+0.5)*float64(sw)/float64(w) - 0.5
+			x0 := int(math.Floor(fx))
+			wx := fx - float64(x0)
+			x1 := min(max(x0+1, 0), sw-1)
+			x0 = min(max(x0, 0), sw-1)
+			p00, p01 := src.PixOffset(x0, y0), src.PixOffset(x1, y0)
+			p10, p11 := src.PixOffset(x0, y1), src.PixOffset(x1, y1)
+			d := dst.PixOffset(x, y)
+			for ch := 0; ch < 4; ch++ {
+				top := float64(src.Pix[p00+ch])*(1-wx) + float64(src.Pix[p01+ch])*wx
+				bot := float64(src.Pix[p10+ch])*(1-wx) + float64(src.Pix[p11+ch])*wx
+				dst.Pix[d+ch] = uint8(math.Round(top*(1-wy) + bot*wy))
+			}
+		}
+	}
+	return dst
 }
 
 const rcViewportJS = `[window.innerWidth, window.innerHeight, window.devicePixelRatio].join('x')`
