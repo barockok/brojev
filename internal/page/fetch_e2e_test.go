@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -75,10 +76,10 @@ func bigBody() []byte {
 	return b
 }
 
-func checkSaved(t *testing.T, r *FetchResult, want []byte, via string) {
+func checkSaved(t *testing.T, r *FetchResult, want []byte, via, creds string) {
 	t.Helper()
 	sum := sha256.Sum256(want)
-	if r.Via != via || r.Status != 200 || r.MIME != "application/pdf" || r.Size != int64(len(want)) || r.SHA256 != hex.EncodeToString(sum[:]) || filepath.Ext(r.Path) != ".pdf" {
+	if r.Via != via || r.Credentials != creds || r.Status != 200 || r.MIME != "application/pdf" || r.Size != int64(len(want)) || r.SHA256 != hex.EncodeToString(sum[:]) || filepath.Ext(r.Path) != ".pdf" {
 		t.Fatalf("result %+v", r)
 	}
 	got, err := os.ReadFile(r.Path)
@@ -100,17 +101,20 @@ func TestFetchUsesPageCookies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkSaved(t, r, body, "network")
+	checkSaved(t, r, body, "network", "include")
 
 	// The in-page path, used when Chrome refuses loadNetworkResource.
-	r, err = p.fetchPage(ctx, site.URL+"/file", FetchOptions{Dir: dir, MaxBytes: 10 << 20})
+	r, err = p.fetchPage(ctx, site.URL+"/file", "include", FetchOptions{Dir: dir, MaxBytes: 10 << 20})
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkSaved(t, r, body, "page")
+	checkSaved(t, r, body, "page", "include")
 
 	// An HTTP error is a result with its status, not a failure.
-	for _, f := range []func(context.Context, string, FetchOptions) (*FetchResult, error){p.Fetch, p.fetchPage} {
+	pageInclude := func(ctx context.Context, url string, o FetchOptions) (*FetchResult, error) {
+		return p.fetchPage(ctx, url, "include", o)
+	}
+	for _, f := range []func(context.Context, string, FetchOptions) (*FetchResult, error){p.Fetch, pageInclude} {
 		r, err = f(ctx, site.URL+"/missing", FetchOptions{Dir: dir, MaxBytes: 1 << 20})
 		if err != nil || r.Status != 404 {
 			t.Fatalf("404: %+v %v", r, err)
@@ -119,7 +123,7 @@ func TestFetchUsesPageCookies(t *testing.T) {
 
 	// Over the limit: an error, and nothing is left in the dir.
 	capDir := t.TempDir()
-	for _, f := range []func(context.Context, string, FetchOptions) (*FetchResult, error){p.Fetch, p.fetchPage} {
+	for _, f := range []func(context.Context, string, FetchOptions) (*FetchResult, error){p.Fetch, pageInclude} {
 		_, err = f(ctx, site.URL+"/file", FetchOptions{Dir: capDir, MaxBytes: 1 << 20})
 		if !errors.Is(err, fetched.ErrTooLarge) {
 			t.Fatalf("cap: %v", err)
@@ -140,5 +144,60 @@ func TestFetchUsesPageCookies(t *testing.T) {
 
 	if _, err := p.Fetch(ctx, "file:///etc/passwd", FetchOptions{Dir: dir, MaxBytes: 1 << 20}); err == nil {
 		t.Fatal("file URL accepted")
+	}
+}
+
+// cdn serves a file the way the Instagram video CDN (*.fbcdn.net) did in
+// the field: "Access-Control-Allow-Origin: *", which a credentialed CORS
+// request may not use, and a Cross-Origin-Resource-Policy that makes Chrome
+// block the no-cors load of Network.loadNetworkResource with
+// net::ERR_BLOCKED_BY_RESPONSE. /nocors leaves out the ACAO header, so no
+// way of fetching it from another site works.
+func cdn(t *testing.T, body []byte) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/nocors" {
+			w.Header().Set("Access-Control-Allow-Origin", "*")
+		}
+		w.Header().Set("Cross-Origin-Resource-Policy", "same-site")
+		w.Header().Set("Content-Type", "application/pdf")
+		w.Write(body)
+	}))
+	t.Cleanup(srv.Close)
+	// The page is on 127.0.0.1; localhost is another site to Chrome.
+	return strings.Replace(srv.URL, "127.0.0.1", "localhost", 1)
+}
+
+func TestFetchCrossSiteCDN(t *testing.T) {
+	body := bigBody()
+	cdnURL := cdn(t, body)
+	site := cookieSite(t, nil)
+	p, ctx := openURL(t, site.URL+"/")
+	dir := t.TempDir()
+
+	// Both network attempts are blocked by CORP and the credentialed page
+	// fetch by CORS; the page fetch without cross-site cookies succeeds.
+	r, err := p.Fetch(ctx, cdnURL+"/v.pdf", FetchOptions{Dir: dir, MaxBytes: 10 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkSaved(t, r, body, "page", "same-origin")
+
+	// When nothing works the error names every attempt and why it failed.
+	_, err = p.Fetch(ctx, cdnURL+"/nocors", FetchOptions{Dir: dir, MaxBytes: 10 << 20})
+	if err == nil {
+		t.Fatal("nocors fetched")
+	}
+	msg := err.Error()
+	for _, want := range []string{"network/include: ", "ERR_BLOCKED_BY_RESPONSE", "network/omit: ", "page/include: ", "page/same-origin: ", "Failed to fetch"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("error lacks %q: %s", want, msg)
+		}
+	}
+	if strings.Contains(msg, "\n") {
+		t.Errorf("error spans lines: %q", msg)
+	}
+	if ents, _ := os.ReadDir(dir); len(ents) != 1 {
+		t.Fatalf("dir holds %d files, want the one success", len(ents))
 	}
 }
