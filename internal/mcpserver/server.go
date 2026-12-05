@@ -481,9 +481,11 @@ func (srv *server) register(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{Name: "eval", Description: "Evaluate JavaScript in the page's main world and return the JSON result. Use sparingly; prefer the other tools."}, plain[EvalIn](srv, "eval"))
 	mcp.AddTool(s, &mcp.Tool{Name: "fetch", Description: "Download a URL as the current page would (its cookies, referrer and origin) and save the body to a file under ~/.brojev/fetched, " +
 		"for files behind a login or links that need the page's session. Never use eval for this: its output is truncated. " +
-		"Returns {path, size, sha256, mime, status, url, via}; an HTTP error is reported in status, not as a failure. Limit 500 MB (BROJEV_FETCH_MAX_BYTES)."}, plain[FetchIn](srv, "fetch"))
+		"Returns {path, size, sha256, mime, status, url, via, credentials}; an HTTP error is reported in status, not as a failure. " +
+		"Cross-site CDN URLs (signed video or image links) are retried without cookies when the CDN refuses credentialed requests; credentials says which worked. Limit 500 MB (BROJEV_FETCH_MAX_BYTES)."}, plain[FetchIn](srv, "fetch"))
 	mcp.AddTool(s, &mcp.Tool{Name: "tabs", Description: "List, open, switch to, or close tabs. New tabs opened by the page are reported after actions."}, srv.tabsTool)
-	mcp.AddTool(s, &mcp.Tool{Name: "downloads", Description: "List downloads (saved to ~/.brojev/downloads under their real names) with state and path."}, plain[empty](srv, "downloads"))
+	mcp.AddTool(s, &mcp.Tool{Name: "downloads", Description: "List downloads (saved to ~/.brojev/downloads under their real names) with state and path; [] when there are none. " +
+		"Chrome ignores the download attribute of a link to another origin (a CDN video or PDF): clicking it navigates or plays instead, and nothing is listed. For such a URL use fetch."}, plain[empty](srv, "downloads"))
 	mcp.AddTool(s, &mcp.Tool{Name: "emulate", Description: "Emulate a device or environment: viewport/mobile/touch, geolocation, timezone, locale, color scheme, offline, and pre-granted permissions."}, srv.emulateTool)
 	mcp.AddTool(s, &mcp.Tool{Name: "profile", Description: "List, inspect or add the Chrome profiles brojev can drive, or set the default one. Each profile keeps its own logins and runs its own Chrome; " +
 		"to work on one, pass profile=<name> on the calls of a session. " +
