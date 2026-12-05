@@ -17,7 +17,7 @@ brojev drives a dedicated Chrome profile (`~/.brojev/profile`). Logins made ther
 3. Pass everything you already know in `values` (names, queries, dates as `2026-11-20`, emails). Typing then needs no extra model call and cannot invent data. Never put passwords in the goal text; pass them in `values`.
 4. Set `expect` to text that only appears on success ("Order confirmed", "Welcome, Ada"). A `done` without it visible comes back as `needs_claude`.
 5. Use primitives directly when:
-   - `run` returns `needs_claude`, `blocked`, or `budget`: read the reason and the final snapshot, do the hard step yourself, then resume with `run` if more routine steps remain (see "Finish the whole job").
+   - `run` returns `needs_claude`, `blocked`, `stuck`, or `budget`: read the reason and the final snapshot, do the hard step yourself, then resume with `run` if more routine steps remain (see "Finish the whole job").
    - The page is canvas, a map, a chart or a game: `screenshot`, then `click` with x/y.
    - You need to read or compare data across the page (prices, tables, counts): `snapshot` and reason yourself. Jev must not be trusted with numbers, dates arithmetic, or "cheapest" style comparisons.
    - A step is irreversible (pay, send, delete, publish): do it yourself with `click` after checking the snapshot, or confirm with the user first.
@@ -33,6 +33,7 @@ brojev drives a dedicated Chrome profile (`~/.brojev/profile`). Logins made ther
    - `done` with the check passing: move to the next sub-goal, or stop if none remain.
    - `budget`: if the page changed, call `run` again on the same goal (raise `maxSteps` for long flows).
    - `needs_claude`: read the reason. Supply the missing value in `values`, or do the uncertain step yourself with primitives, then resume `run`.
+   - `stuck`: Jev repeated the same few actions (named in the reason) while the page kept returning to the same state, typically a canvas or custom tool palette. Do that part yourself with primitives, then resume `run`.
    - `blocked`: Jev cannot act here (canvas, custom widget, a captcha that is not Cloudflare Turnstile or Google reCAPTCHA v2, missing data). Do this part yourself with primitives, `batch` or `eval`, then resume `run` for the next routine part. A login wall or an unsupported captcha goes to the user.
 3. After each round, check progress against the done check. Stop and report when two rounds in a row make no progress, the same error repeats, or a budget the user gave (time, steps, money) is reached. Do not re-call `run` on a goal it already reported `blocked` for without changing something first.
 4. Never let persistence turn destructive: no reset, clear, delete, send, pay or publish to get unstuck. Confirm those with the user.

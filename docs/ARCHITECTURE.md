@@ -25,7 +25,7 @@ Claude Code ──stdio──> brojev MCP server (thin, per session)
 ## Tier 1: `brojev_run` (fast path)
 ```
 brojev_run(goal, url?, values?, files?, expect?, max_steps?) ->
-  { status: done|blocked|needs_claude|budget, answer?, page: {url,title,summary}, trace, timings }
+  { status: done|blocked|stuck|needs_claude|budget, answer?, page: {url,title,summary}, trace, timings }
 ```
 Loop per step: snapshot -> ONE Jev request (operation question + one target question per operation, options restricted to compatible elements) -> validate freshness -> execute -> minimal wait.
 
