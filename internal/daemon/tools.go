@@ -524,7 +524,9 @@ func (s *Server) run(ctx context.Context, b *browser.Browser, sess *session, raw
 		return nil, fmt.Errorf("run: bad params: %w", err)
 	}
 	s.mu.Lock()
-	LoadEnvFile()
+	if !s.NoEnvFile {
+		LoadEnvFile()
+	}
 	// Rebuilt when the provider or key changes (forwarded by each MCP server).
 	if key, endpoint, _ := jev.KeyFromEnv(); s.jev == nil || s.jev.Key != key || s.jev.Endpoint != endpoint {
 		s.llm = nil

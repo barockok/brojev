@@ -17,6 +17,7 @@ Claude Code ──stdio──> brojev MCP server (thin, per session)
 ```
 - Daemon holds a single WebSocket per Chrome so its "Allow remote debugging?" prompt appears once, not per tool call.
 - A session is one window on one profile and never changes profile. The daemon keeps one connection per profile data dir (profiles that share a dir share a Chrome), so sessions on different profiles run side by side. See `docs/plans/2026-11-20-multi-profile-sessions-design.md`.
+- Embedded mode (package `embed`, 2026-12): the same engine runs inside another Go program. `daemon.Server` serves requests in-process (`Init`, then `Do` per request, `Close`) instead of over the socket, and the MCP tools reach it through `mcpserver.NewWithCaller` with an in-process `Caller` (the stdio server uses a socket `Caller`). There are no leases in-process, so the embedder retires sessions with `Sessions`/`CloseSession`. Configuration stays in the process environment, so there is one engine per process.
 - Connect via `DevToolsActivePort` (port + ws path), not `/json` (404 on toggle route).
 - Never pass `--enable-automation`; avoid `Runtime.enable`; run our JS in an isolated world.
 - brojev opens its own tabs in its own window (no hidden-tab throttling, no focus stealing).

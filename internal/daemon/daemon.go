@@ -70,6 +70,10 @@ type Response struct {
 
 type Server struct {
 	Headless bool
+	// NoEnvFile stops run from reading $BROJEV_HOME/env. An embedding program
+	// (package embed) passes its keys explicitly, and a file in its home must
+	// not silently add or change them between calls.
+	NoEnvFile bool
 
 	mu       sync.Mutex
 	links    map[string]*link // data dir -> the Chrome of the profiles on it
@@ -80,12 +84,39 @@ type Server struct {
 	llm      *llm.Client
 	started  time.Time
 	quit     chan struct{}
+	initOnce sync.Once
 	quitOnce sync.Once
+}
+
+// Init prepares the server to take requests without listening on a socket:
+// the state dir, the start time and the quit channel. Serve calls it; an
+// in-process user (package embed) calls it and then uses Do. It is safe to
+// call more than once.
+func (s *Server) Init() error {
+	s.initChans()
+	return os.MkdirAll(Home(), 0o700)
+}
+
+// initChans sets up the fields that shutdown and ping need. It is separate
+// from Init so that a Server built as a literal (unit tests) can still be
+// shut down without a nil-channel panic.
+func (s *Server) initChans() {
+	s.initOnce.Do(func() {
+		s.started = time.Now()
+		s.quit = make(chan struct{})
+	})
+}
+
+// stop asks Serve to return. Safe to call any number of times, with or
+// without Init.
+func (s *Server) stop() {
+	s.initChans()
+	s.quitOnce.Do(func() { close(s.quit) })
 }
 
 // Serve listens on the socket until shutdown is requested or ctx ends.
 func (s *Server) Serve(ctx context.Context) error {
-	if err := os.MkdirAll(Home(), 0o700); err != nil {
+	if err := s.Init(); err != nil {
 		return err
 	}
 	sock := SocketPath()
@@ -103,8 +134,6 @@ func (s *Server) Serve(ctx context.Context) error {
 	if err := os.Chmod(sock, 0o600); err != nil {
 		return err
 	}
-	s.started = time.Now()
-	s.quit = make(chan struct{})
 	go func() {
 		select {
 		case <-ctx.Done():
@@ -389,7 +418,7 @@ func (s *Server) dispatch(ctx context.Context, req Request) (any, error) {
 	case "keys":
 		return setKeys(req.Params)
 	case "shutdown":
-		s.quitOnce.Do(func() { close(s.quit) })
+		s.stop()
 		return map[string]bool{"ok": true}, nil
 	}
 
@@ -403,6 +432,7 @@ func (s *Server) dispatch(ctx context.Context, req Request) (any, error) {
 			return nil, err
 		}
 		defer done()
+		s.touch(sess)
 		b, err := s.conn(ctx, sess.ln)
 		if err != nil {
 			return nil, err

@@ -367,7 +367,6 @@ func TestPinnedServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv(PinEnv, "second")
-	t.Cleanup(func() { pinned = "" })
 
 	ct, st := mcp.NewInMemoryTransports()
 	go New().Run(ctx, st)
