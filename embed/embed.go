@@ -51,6 +51,27 @@
 // Start (or a brojev daemon on the same Home) reattaches to it, so logins and
 // windows survive a restart of the embedding program. Engine log lines go
 // to the standard library logger; Chrome's own output to Home/chrome.log.
+//
+// # Profiles and headless
+//
+// Home/config.json lists the profiles (the same file `brojev profile`
+// writes). Config.Headless is the engine-wide default; a profile's own
+// "headless" overrides it for the Chrome launched on that profile, and the
+// built-in "default" profile takes one too:
+//
+//	{
+//	  "active": "default",
+//	  "profiles": {
+//	    "default": {"headless": false},
+//	    "ig-ai":   {"dir": "/var/lib/myapp/brojev/profiles/ig-ai", "headless": true},
+//	    "zidni":   {"dir": "/var/lib/myapp/chrome-zidni", "attach": true}
+//	  }
+//	}
+//
+// The setting is read when Chrome is launched; a Chrome already running on
+// that profile's dir keeps its mode until it is quit. An attach-mode
+// profile joins a Chrome that is already running, so "headless" is ignored
+// there.
 package embed
 
 import (
@@ -76,7 +97,9 @@ type Config struct {
 	// "default" profile dir, downloads, screenshots, saved state, chrome.log.
 	// Required; made absolute and created if missing.
 	Home string
-	// Headless launches Chrome without a window.
+	// Headless launches Chrome without a window. It is the default for every
+	// profile; a profile's "headless" in Home/config.json overrides it (see
+	// the package doc).
 	Headless bool
 	// Env is set into the process environment at Start, e.g.
 	// TYPESAFE_API_KEY, JEV_API_KEY, OPENROUTER_API_KEY, TEXT_MODEL_API_KEY,
