@@ -393,6 +393,11 @@ type EvalIn struct {
 	JS string `json:"js" jsonschema:"JavaScript expression evaluated in the page (promises are awaited); returns JSON"`
 }
 
+type FetchIn struct {
+	Sess
+	URL string `json:"url" jsonschema:"http or https URL to download with the current page's cookies, referrer and origin"`
+}
+
 type TabsIn struct {
 	Sess
 	Action   string `json:"action,omitempty" jsonschema:"list (default), new, switch, close"`
@@ -474,6 +479,9 @@ func (srv *server) register(s *mcp.Server) {
 		"or pause for ms milliseconds (time is an alias). Give exactly one of text and ms. Returns {\"ok\":true,\"ms\":<elapsed>}."}, srv.waitTool)
 	mcp.AddTool(s, &mcp.Tool{Name: "screenshot", Description: "Capture the viewport (or full page) as an image, for canvas, maps, charts or visual checks."}, srv.screenshotTool)
 	mcp.AddTool(s, &mcp.Tool{Name: "eval", Description: "Evaluate JavaScript in the page's main world and return the JSON result. Use sparingly; prefer the other tools."}, plain[EvalIn](srv, "eval"))
+	mcp.AddTool(s, &mcp.Tool{Name: "fetch", Description: "Download a URL as the current page would (its cookies, referrer and origin) and save the body to a file under ~/.brojev/fetched, " +
+		"for files behind a login or links that need the page's session. Never use eval for this: its output is truncated. " +
+		"Returns {path, size, sha256, mime, status, url, via}; an HTTP error is reported in status, not as a failure. Limit 500 MB (BROJEV_FETCH_MAX_BYTES)."}, plain[FetchIn](srv, "fetch"))
 	mcp.AddTool(s, &mcp.Tool{Name: "tabs", Description: "List, open, switch to, or close tabs. New tabs opened by the page are reported after actions."}, srv.tabsTool)
 	mcp.AddTool(s, &mcp.Tool{Name: "downloads", Description: "List downloads (saved to ~/.brojev/downloads under their real names) with state and path."}, plain[empty](srv, "downloads"))
 	mcp.AddTool(s, &mcp.Tool{Name: "emulate", Description: "Emulate a device or environment: viewport/mobile/touch, geolocation, timezone, locale, color scheme, offline, and pre-granted permissions."}, srv.emulateTool)

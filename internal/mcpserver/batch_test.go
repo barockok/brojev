@@ -23,6 +23,7 @@ func TestStepMethod(t *testing.T) {
 		{BatchStep{Tool: "history", Args: map[string]any{"action": "up"}}, "", false, true},
 		{BatchStep{Tool: "tabs", Args: map[string]any{"action": "new"}}, "tab_new", true, false},
 		{BatchStep{Tool: "wait"}, "wait", true, false},
+		{BatchStep{Tool: "fetch", Args: map[string]any{"url": "https://x.test/"}}, "fetch", true, false},
 		{BatchStep{Tool: "run"}, "", false, true},
 		{BatchStep{Tool: "screenshot"}, "", false, true},
 	}
@@ -70,6 +71,8 @@ func TestCheckStep(t *testing.T) {
 		{"wait ms zero", BatchStep{Tool: "wait", Args: map[string]any{"ms": 0}}, `batch step 1 (wait): ms must be between 1 and 300000, not 0`, nil},
 		{"wait ms too long", BatchStep{Tool: "wait", Args: map[string]any{"ms": 300001}}, `ms must be between 1 and 300000`, nil},
 		{"wait ms fraction", BatchStep{Tool: "wait", Args: map[string]any{"ms": 1.5}}, `argument "ms" must be a number`, nil},
+		{"fetch url", BatchStep{Tool: "fetch", Args: map[string]any{"url": "https://x.test/a.pdf"}}, "", nil},
+		{"fetch missing url", BatchStep{Tool: "fetch"}, `batch step 1 (fetch): missing required argument "url"`, nil},
 		{"wait ms with gone", BatchStep{Tool: "wait", Args: map[string]any{"ms": 5, "gone": true}}, `gone and timeoutMs only apply to text`, nil},
 	}
 	for _, c := range cases {
@@ -164,6 +167,7 @@ func TestBatchDescription(t *testing.T) {
 		"drag: from, to, x, y, x2, y2",
 		"history: action (required)",
 		"wait: text, gone, timeoutMs, ms (or time)",
+		"fetch: url (required)",
 	} {
 		if !strings.Contains(desc, want) {
 			t.Errorf("description lacks %q:\n%s", want, desc)

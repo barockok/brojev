@@ -18,7 +18,7 @@ import (
 const maxBatchSteps = 50
 
 type BatchStep struct {
-	Tool string         `json:"tool" jsonschema:"navigate, click, type, select, hover, key, scroll, drag, upload, dialog, history, wait, eval or tabs"`
+	Tool string         `json:"tool" jsonschema:"navigate, click, type, select, hover, key, scroll, drag, upload, dialog, history, wait, eval, tabs or fetch"`
 	Args map[string]any `json:"args,omitempty" jsonschema:"the arguments of the tool of that name, e.g. {\"ref\":\"e3\",\"text\":\"Zurich\"}"`
 }
 
@@ -33,14 +33,14 @@ type BatchIn struct {
 // struct of the single tool of that name. Validation and the batch tool
 // description are both generated from these structs, so a step accepts
 // exactly what the single tool accepts and the description cannot drift.
-var stepOrder = []string{"navigate", "click", "type", "select", "hover", "key", "scroll", "drag", "upload", "dialog", "history", "wait", "eval", "tabs"}
+var stepOrder = []string{"navigate", "click", "type", "select", "hover", "key", "scroll", "drag", "upload", "dialog", "history", "wait", "eval", "tabs", "fetch"}
 
 var stepInputs = map[string]reflect.Type{
 	"navigate": reflect.TypeFor[NavigateIn](), "click": reflect.TypeFor[ClickIn](), "type": reflect.TypeFor[TypeIn](),
 	"select": reflect.TypeFor[SelectIn](), "hover": reflect.TypeFor[RefIn](), "key": reflect.TypeFor[KeyIn](),
 	"scroll": reflect.TypeFor[ScrollIn](), "drag": reflect.TypeFor[DragIn](), "upload": reflect.TypeFor[UploadIn](),
 	"dialog": reflect.TypeFor[DialogIn](), "history": reflect.TypeFor[HistoryIn](), "wait": reflect.TypeFor[WaitIn](),
-	"eval": reflect.TypeFor[EvalIn](), "tabs": reflect.TypeFor[TabsIn](),
+	"eval": reflect.TypeFor[EvalIn](), "tabs": reflect.TypeFor[TabsIn](), "fetch": reflect.TypeFor[FetchIn](),
 }
 
 // batchLevel are input fields the batch sets for every step: session and
@@ -318,7 +318,7 @@ func stepMethod(s BatchStep) (method string, plain bool, err error) {
 			return a, false, nil
 		}
 		return "", false, fmt.Errorf("action must be back, forward or reload")
-	case "wait", "eval":
+	case "wait", "eval", "fetch":
 		return s.Tool, true, nil
 	case "tabs":
 		m := map[string]string{"": "tabs", "list": "tabs", "new": "tab_new", "switch": "tab_switch", "close": "tab_close"}

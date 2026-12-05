@@ -95,3 +95,14 @@ func TestWaitDelay(t *testing.T) {
 		t.Fatalf("cancel: %v after %v", err, time.Since(start))
 	}
 }
+
+// fetch refuses anything but http(s) before it takes a tab.
+func TestFetchRejectsOtherSchemes(t *testing.T) {
+	s := &Server{}
+	for _, u := range []string{"", "file:///etc/passwd", "javascript:alert(1)", "data:text/plain,x", "chrome://settings"} {
+		raw, _ := json.Marshal(map[string]string{"url": u})
+		if _, err := s.pageTool(context.Background(), nil, nil, "fetch", raw); err == nil || !strings.Contains(err.Error(), "http or https") {
+			t.Errorf("%q: %v", u, err)
+		}
+	}
+}

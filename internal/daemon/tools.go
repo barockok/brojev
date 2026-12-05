@@ -14,6 +14,7 @@ import (
 
 	"github.com/barockok/brojev/internal/agent"
 	"github.com/barockok/brojev/internal/browser"
+	"github.com/barockok/brojev/internal/fetched"
 	"github.com/barockok/brojev/internal/jev"
 	"github.com/barockok/brojev/internal/llm"
 	"github.com/barockok/brojev/internal/page"
@@ -80,7 +81,7 @@ var pageTools = map[string]bool{
 	"key": true, "keytype": true, "scroll": true, "drag": true, "upload": true, "dialog": true,
 	"screenshot": true, "eval": true, "wait": true, "back": true, "forward": true, "reload": true,
 	"tab_new": true, "tab_switch": true, "tab_close": true, "tabs": true, "downloads": true,
-	"emulate": true, "grant": true, "state_save": true, "state_load": true,
+	"emulate": true, "grant": true, "state_save": true, "state_load": true, "fetch": true,
 }
 
 // current returns the page sess is driving, giving it a tab if needed.
@@ -223,6 +224,12 @@ func (s *Server) pageTool(ctx context.Context, b *browser.Browser, sess *session
 			return sleep(ctx, delay)
 		}
 	}
+	if method == "fetch" {
+		// Checked before a tab is taken, so a bad URL opens nothing.
+		if err := fetched.CheckURL(a.URL); err != nil {
+			return nil, err
+		}
+	}
 	switch method { // tools that do not need a current page
 	case "tabs":
 		return s.tabs(ctx, b, sess)
@@ -341,6 +348,8 @@ func (s *Server) pageTool(ctx context.Context, b *browser.Browser, sess *session
 			return nil, err
 		}
 		return map[string]any{"ok": true, "ms": time.Since(start).Milliseconds()}, nil
+	case "fetch":
+		return p.Fetch(ctx, a.URL, page.FetchOptions{Dir: filepath.Join(Home(), "fetched"), MaxBytes: fetched.MaxBytes()})
 	case "emulate":
 		var e page.Emulation
 		if a.Device != "" {
