@@ -41,6 +41,10 @@ type session struct {
 	sem   chan struct{}
 	cur   target.ID // guarded by Server.mu
 	owned map[target.ID]bool
+	// lastUsed is when a request last acquired the session (guarded by
+	// Server.mu). The socket daemon reaps by lease instead; an in-process
+	// embedder has no leases and uses it to find idle sessions to close.
+	lastUsed time.Time
 }
 
 func (s *session) isDefault() bool { return s.id == defaultSession }
@@ -112,7 +116,7 @@ func (s *Server) sessionFor(r sessionReq) (*session, error) {
 	if err != nil {
 		return nil, err
 	}
-	sess := &session{id: r.id, key: key, base: r.base, prof: prof, ln: ln, sem: make(chan struct{}, 1), owned: map[target.ID]bool{}}
+	sess := &session{id: r.id, key: key, base: r.base, prof: prof, ln: ln, sem: make(chan struct{}, 1), owned: map[target.ID]bool{}, lastUsed: time.Now()}
 	s.sessions[key] = sess
 	return sess, nil
 }
@@ -261,37 +265,57 @@ func (s *Server) reap(base string) {
 		s.mu.Unlock()
 		return
 	}
-	type closing struct {
-		b  *browser.Browser
-		id target.ID
-	}
-	var tabs []closing
-	for key, sess := range s.sessions {
+	var tabs []closingTab
+	for _, sess := range s.sessions {
 		if sess.base != base || sess.isDefault() {
 			continue
 		}
-		ln := sess.ln
-		keep := ln.b == nil || ln.keepLocked()
-		for t := range sess.owned {
-			if !keep {
-				tabs = append(tabs, closing{ln.b, t})
-			}
-			delete(ln.owner, t)
-			if p := ln.pages[t]; p != nil {
-				p.Close()
-				delete(ln.pages, t)
-			}
-		}
-		delete(s.sessions, key)
+		tabs = append(tabs, s.forgetSessionLocked(sess)...)
 	}
 	s.mu.Unlock()
+	closeTabs(tabs)
+	if len(tabs) > 0 {
+		log.Printf("session %s ended: closed %d tab(s)", base, len(tabs))
+	}
+}
+
+// closingTab is a tab to close once Server.mu is released (CloseTab is a
+// CDP round trip and must not hold the lock).
+type closingTab struct {
+	b  *browser.Browser
+	id target.ID
+}
+
+// forgetSessionLocked removes sess and its tab bookkeeping, and returns the
+// tabs the caller should close. Tabs are closed only on the dedicated
+// automation profile; in attach mode (the user's real Chrome) or on an
+// external Chrome the windows stay open for the user to keep or close.
+func (s *Server) forgetSessionLocked(sess *session) []closingTab {
+	var tabs []closingTab
+	ln := sess.ln
+	keep := ln.b == nil || ln.keepLocked()
+	for t := range sess.owned {
+		if !keep {
+			tabs = append(tabs, closingTab{ln.b, t})
+		}
+		delete(ln.owner, t)
+		if p := ln.pages[t]; p != nil {
+			p.Close()
+			delete(ln.pages, t)
+		}
+	}
+	delete(s.sessions, sess.key)
+	return tabs
+}
+
+func closeTabs(tabs []closingTab) {
+	if len(tabs) == 0 {
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	for _, t := range tabs {
 		_ = t.b.CloseTab(ctx, t.id)
-	}
-	if len(tabs) > 0 {
-		log.Printf("session %s ended: closed %d tab(s)", base, len(tabs))
 	}
 }
 
