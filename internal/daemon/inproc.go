@@ -109,6 +109,7 @@ func (s *Server) CloseSession(ctx context.Context, key string) error {
 	tabs := s.forgetSessionLocked(sess)
 	s.mu.Unlock()
 	closeTabs(tabs)
+	s.persist()
 	log.Printf("session %s closed: %d tab(s)", key, len(tabs))
 	return nil
 }
@@ -122,6 +123,10 @@ func (s *Server) Close(_ context.Context) error {
 	s.stop()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Tabs are left open (they always were: Chrome outlives the engine),
+	// and with KeepSessions the saved state stays as the last request left
+	// it, so the next engine on this home restores the sessions.
+	s.closing = true
 	for base, t := range s.pending {
 		t.Stop()
 		delete(s.pending, base)

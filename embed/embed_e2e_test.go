@@ -151,3 +151,98 @@ func TestEmbedEndToEnd(t *testing.T) {
 		t.Fatalf("tabs %d -> %d, want the session's tab closed", before, after)
 	}
 }
+
+// An embedder restarts (Close, then Start on the same home) while Chrome
+// keeps running: with KeepSessions the named session gets its tab back,
+// the same target, and can act on it.
+func TestEmbedKeepSessionsAcrossRestart(t *testing.T) {
+	if os.Getenv("BROJEV_E2E") != "1" {
+		t.Skip("set BROJEV_E2E=1")
+	}
+	isolate(t)
+	home := t.TempDir()
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+	t.Cleanup(func() {
+		exec.Command("pkill", "-f", "user-data-dir="+home).Run()
+		for i := 0; i < 50 && exec.Command("pgrep", "-f", "user-data-dir="+home).Run() == nil; i++ {
+			time.Sleep(100 * time.Millisecond)
+		}
+	})
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `<title>kept</title><button onclick="out.textContent='clicked'">Go</button><p id=out></p>`)
+	}))
+	defer site.Close()
+
+	type tab struct {
+		TargetID string `json:"targetId"`
+		URL      string `json:"url"`
+		Current  bool   `json:"current"`
+	}
+	tabs := func(e *Engine) []tab {
+		t.Helper()
+		raw, err := e.Do(ctx, "agent", "tabs", json.RawMessage(`{"session":"w"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []tab
+		if err := json.Unmarshal(raw, &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	e1, err := Start(ctx, Config{Home: home, Headless: true, KeepSessions: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e1.Do(ctx, "agent", "navigate", json.RawMessage(`{"session":"w","url":"`+site.URL+`"}`)); err != nil {
+		t.Fatal(err)
+	}
+	before := tabs(e1)
+	if len(before) != 1 {
+		t.Fatalf("tabs before restart: %+v", before)
+	}
+	if err := e1.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	e2 := start(t, Config{Home: home, Headless: true, KeepSessions: true})
+	after := tabs(e2)
+	if len(after) != 1 || after[0].TargetID != before[0].TargetID || !after[0].Current {
+		t.Fatalf("tabs after restart: %+v, want %+v", after, before)
+	}
+	raw, err := e2.Do(ctx, "agent", "snapshot", json.RawMessage(`{"session":"w"}`))
+	if err != nil || !strings.Contains(string(raw), `button \"Go\"`) {
+		t.Fatalf("snapshot after restart: %s %v", raw, err)
+	}
+	var snap struct {
+		Text string `json:"text"`
+	}
+	json.Unmarshal(raw, &snap)
+	ref := ""
+	for _, l := range strings.Split(snap.Text, "\n") {
+		if strings.Contains(l, `button "Go"`) {
+			ref = strings.Trim(strings.Fields(l)[0], "[]")
+		}
+	}
+	if _, err := e2.Do(ctx, "agent", "click", json.RawMessage(`{"session":"w","ref":"`+ref+`"}`)); err != nil {
+		t.Fatal(err)
+	}
+	raw, err = e2.Do(ctx, "agent", "eval", json.RawMessage(`{"session":"w","js":"out.textContent"}`))
+	if err != nil || !strings.Contains(string(raw), "clicked") {
+		t.Fatalf("eval after restart: %s %v", raw, err)
+	}
+	// The tab is the session's: the shared default window does not see it.
+	raw, _ = e2.Do(ctx, "agent", "tabs", nil)
+	if strings.Contains(string(raw), before[0].TargetID) {
+		t.Fatalf("the restored tab is visible outside its session: %s", raw)
+	}
+	var found bool
+	for _, s := range e2.Sessions() {
+		found = found || (s.Key == "agent#w" && s.Tabs == 1)
+	}
+	if !found {
+		t.Fatalf("sessions: %+v", e2.Sessions())
+	}
+}

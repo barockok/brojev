@@ -44,6 +44,11 @@
 // never closes sessions on its own: use Sessions (LastUsed) and CloseSession
 // to retire idle ones. At most 8 named sessions run at a time.
 //
+// With Config.KeepSessions, sessions also survive a restart: Close then
+// Start on the same Home, and a call with the same session base and
+// "session" name finds its tabs again (the same target ids). Restored
+// sessions show up in Sessions once their profile's Chrome is used.
+//
 // # Chrome
 //
 // Chrome is launched on the first call that needs it, one per profile data
@@ -106,6 +111,15 @@ type Config struct {
 	// CAPSOLVER_API_KEY, JEV_PROVIDER, TURNSTILE_*, RECAPTCHA_*,
 	// BROJEV_CHROME, BROJEV_CHROME_ARGS. An empty value unsets the variable.
 	Env map[string]string
+	// KeepSessions makes sessions survive a restart of the embedding
+	// program. Chrome keeps running across Close and Start, but a new
+	// engine knows no sessions, so an agent's old tabs would belong to
+	// nobody. With KeepSessions the engine saves each named session (key,
+	// profile, the tabs it owns, its current tab) to Home/sessions.json
+	// whenever that changes, and the next Start on the same Home gives each
+	// session back the tabs that still exist, when its profile's Chrome is
+	// first used. Close never closes tabs, so they are there to restore.
+	KeepSessions bool
 }
 
 // strayEnv are variables that redirect the engine to another Chrome, profile
@@ -167,7 +181,7 @@ func Start(ctx context.Context, cfg Config) (*Engine, error) {
 	if err := os.Setenv("BROJEV_HOME", home); err != nil {
 		return nil, err
 	}
-	srv := &daemon.Server{Headless: cfg.Headless, NoEnvFile: true}
+	srv := &daemon.Server{Headless: cfg.Headless, NoEnvFile: true, KeepSessions: cfg.KeepSessions}
 	if err := srv.Init(); err != nil {
 		return nil, fmt.Errorf("embed: %w", err)
 	}
@@ -274,7 +288,9 @@ func (e *Engine) Profiles(ctx context.Context) ([]string, error) {
 
 // Close drops every browser connection and session and frees the process's
 // engine slot, so Start may be called again. Chrome keeps running (see the
-// package doc); quit it yourself if the program should leave nothing behind.
+// package doc), and so do the sessions' tabs: Close never closes them, so
+// with KeepSessions the next Start gives them back to their sessions. Quit
+// Chrome yourself if the program should leave nothing behind.
 func (e *Engine) Close(ctx context.Context) error {
 	e.mu.Lock()
 	if e.closed {

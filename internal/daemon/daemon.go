@@ -77,6 +77,11 @@ type Server struct {
 	// (package embed) passes its keys explicitly, and a file in its home must
 	// not silently add or change them between calls.
 	NoEnvFile bool
+	// KeepSessions saves the named sessions (profile, owned tabs, current
+	// tab) to Home/sessions.json and restores them in a new engine on the
+	// same home, so a restart keeps an agent's tabs in its session. See
+	// persist.go.
+	KeepSessions bool
 
 	mu       sync.Mutex
 	links    map[string]*link // data dir -> the Chrome of the profiles on it
@@ -89,6 +94,16 @@ type Server struct {
 	quit     chan struct{}
 	initOnce sync.Once
 	quitOnce sync.Once
+
+	// Session persistence (guarded by mu unless noted).
+	restore    map[string]savedSession // saved sessions whose link has not attached yet
+	lastSaved  []byte
+	saveSeq    uint64
+	closing    bool // Close ran: keep the file as it was
+	serving    bool // Serve runs: sessions have leases
+	saveMu     sync.Mutex
+	writtenSeq uint64 // guarded by saveMu
+	loadOnce   sync.Once
 }
 
 // Init prepares the server to take requests without listening on a socket:
@@ -97,7 +112,13 @@ type Server struct {
 // call more than once.
 func (s *Server) Init() error {
 	s.initChans()
-	return os.MkdirAll(Home(), 0o700)
+	if err := os.MkdirAll(Home(), 0o700); err != nil {
+		return err
+	}
+	if s.KeepSessions {
+		s.loadOnce.Do(s.loadSessions)
+	}
+	return nil
 }
 
 // initChans sets up the fields that shutdown and ping need. It is separate
@@ -122,6 +143,9 @@ func (s *Server) Serve(ctx context.Context) error {
 	if err := s.Init(); err != nil {
 		return err
 	}
+	s.mu.Lock()
+	s.serving = true
+	s.mu.Unlock()
 	sock := SocketPath()
 	if c, err := net.DialTimeout("unix", sock, 200*time.Millisecond); err == nil {
 		c.Close()
@@ -408,6 +432,7 @@ func (s *Server) ensureGuardLocked(ctx context.Context, ln *link) {
 // dropLocked forgets the live connection of ln (Chrome itself keeps running)
 // and the tabs of every session on it, which died with it.
 func (s *Server) dropLocked(ln *link) {
+	s.saveForReconnectLocked(ln)
 	for _, p := range ln.pages {
 		p.Close()
 	}
@@ -452,6 +477,8 @@ func (s *Server) dispatch(ctx context.Context, req Request) (any, error) {
 		if err != nil {
 			return nil, err
 		}
+		s.restorePending(ctx, sess.ln, b)
+		defer s.persist() // tabs opened, closed or switched by this call
 		if req.Method == "run" {
 			return s.run(ctx, b, sess, req.Params)
 		}
@@ -473,6 +500,7 @@ func (s *Server) dispatch(ctx context.Context, req Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	s.restorePending(ctx, ln, b)
 	switch req.Method {
 	case "status":
 		v, err := b.Version(ctx)

@@ -561,10 +561,14 @@ func runDaemon(args []string) error {
 	daemon.LoadEnvFile() // before flags: BROJEV_HEADLESS may come from the env file
 	fs := flag.NewFlagSet("daemon", flag.ExitOnError)
 	headless := fs.Bool("headless", os.Getenv("BROJEV_HEADLESS") == "1", "run Chrome headless")
+	// Off by default: a daemon restart then starts with no sessions, as
+	// before. On, a restarted daemon (upgrade) gives each MCP process's
+	// sessions their tabs back when it reconnects with the same session id.
+	keep := fs.Bool("keep-sessions", os.Getenv("BROJEV_KEEP_SESSIONS") == "1", "save sessions to $BROJEV_HOME/sessions.json and restore them after a restart")
 	fs.Parse(args)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return (&daemon.Server{Headless: *headless}).Serve(ctx)
+	return (&daemon.Server{Headless: *headless, KeepSessions: *keep}).Serve(ctx)
 }
 
 func rpcPrint(method string, params any) error {

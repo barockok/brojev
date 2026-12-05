@@ -90,6 +90,15 @@ func (s *Server) sessionFor(r sessionReq) (*session, error) {
 		s.sessions = map[string]*session{}
 	}
 	if r.named {
+		// A session saved by an earlier engine (KeepSessions) stays on its
+		// profile even before its tabs are restored.
+		if e, ok := s.restore[r.id]; ok && s.sessions[r.id] == nil {
+			if r.profile != "" && r.profile != e.Profile {
+				return nil, fmt.Errorf("session %q is on profile %q and cannot move to %q: use another session name for that profile",
+					strings.TrimPrefix(r.id, r.base+subSep), e.Profile, r.profile)
+			}
+			r.profile = e.Profile
+		}
 		if sess := s.sessions[r.id]; sess != nil {
 			if r.profile != "" && r.profile != sess.prof.Name {
 				return nil, fmt.Errorf("session %q is on profile %q and cannot move to %q: use another session name for that profile",
@@ -274,6 +283,7 @@ func (s *Server) reap(base string) {
 	}
 	s.mu.Unlock()
 	closeTabs(tabs)
+	s.persist()
 	if len(tabs) > 0 {
 		log.Printf("session %s ended: closed %d tab(s)", base, len(tabs))
 	}
@@ -305,6 +315,7 @@ func (s *Server) forgetSessionLocked(sess *session) []closingTab {
 		}
 	}
 	delete(s.sessions, sess.key)
+	delete(s.restore, sess.key)
 	return tabs
 }
 
