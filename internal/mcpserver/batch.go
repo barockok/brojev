@@ -1,10 +1,16 @@
 package mcpserver
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"reflect"
+	"sort"
 	"strings"
+
+	"github.com/google/jsonschema-go/jsonschema"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -23,6 +29,192 @@ type BatchIn struct {
 	Snapshot        *bool       `json:"snapshot,omitempty" jsonschema:"return a fresh snapshot after the last step (default true)"`
 }
 
+// stepOrder lists the tools a batch step may name, each with the input
+// struct of the single tool of that name. Validation and the batch tool
+// description are both generated from these structs, so a step accepts
+// exactly what the single tool accepts and the description cannot drift.
+var stepOrder = []string{"navigate", "click", "type", "select", "hover", "key", "scroll", "drag", "upload", "dialog", "history", "wait", "eval", "tabs"}
+
+var stepInputs = map[string]reflect.Type{
+	"navigate": reflect.TypeFor[NavigateIn](), "click": reflect.TypeFor[ClickIn](), "type": reflect.TypeFor[TypeIn](),
+	"select": reflect.TypeFor[SelectIn](), "hover": reflect.TypeFor[RefIn](), "key": reflect.TypeFor[KeyIn](),
+	"scroll": reflect.TypeFor[ScrollIn](), "drag": reflect.TypeFor[DragIn](), "upload": reflect.TypeFor[UploadIn](),
+	"dialog": reflect.TypeFor[DialogIn](), "history": reflect.TypeFor[HistoryIn](), "wait": reflect.TypeFor[WaitIn](),
+	"eval": reflect.TypeFor[EvalIn](), "tabs": reflect.TypeFor[TabsIn](),
+}
+
+// batchLevel are input fields the batch sets for every step: session and
+// profile come from the batch itself, and snapshot is off between steps
+// (one snapshot at the end). A step that sets them would be silently
+// overridden, so they are not step arguments.
+var batchLevel = map[string]bool{"session": true, "profile": true, "snapshot": true}
+
+// evalAliases are names agents commonly use for eval's code. The field
+// report had {"expression": ...} run nothing and return null; accepting the
+// usual spellings is friendlier than an error, as long as only one is given.
+var evalAliases = []string{"expression", "script", "code"}
+
+type stepField struct {
+	name     string
+	required bool
+}
+
+var stepFields = func() map[string][]stepField {
+	out := map[string][]stepField{}
+	for tool, t := range stepInputs {
+		// Required comes from the same schema the go-sdk generates for the
+		// single tool (a field without omitempty), order from the struct.
+		s, err := jsonschema.ForType(t, nil)
+		if err != nil {
+			panic(fmt.Sprintf("batch: schema of %s: %v", tool, err))
+		}
+		req := map[string]bool{}
+		for _, r := range s.Required {
+			req[r] = true
+		}
+		for i := 0; i < t.NumField(); i++ {
+			f := t.Field(i)
+			if f.Anonymous { // Sess: batch level
+				continue
+			}
+			name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+			if name == "" || name == "-" || batchLevel[name] {
+				continue
+			}
+			out[tool] = append(out[tool], stepField{name, req[name]})
+		}
+	}
+	return out
+}()
+
+// batchArgsHelp renders "navigate: url (required); click: ref, x, ..." for
+// the batch tool description.
+func batchArgsHelp() string {
+	parts := make([]string, 0, len(stepOrder))
+	for _, tool := range stepOrder {
+		var fs []string
+		for _, f := range stepFields[tool] {
+			switch {
+			case tool == "eval" && f.name == "js":
+				fs = append(fs, "js (required; or "+strings.Join(evalAliases, ", ")+")")
+			case f.required:
+				fs = append(fs, f.name+" (required)")
+			default:
+				fs = append(fs, f.name)
+			}
+		}
+		parts = append(parts, tool+": "+strings.Join(fs, ", "))
+	}
+	return strings.Join(parts, "; ")
+}
+
+func fieldNames(fs []stepField) string {
+	names := make([]string, len(fs))
+	for i, f := range fs {
+		names[i] = f.name
+	}
+	return strings.Join(names, ", ")
+}
+
+// checkStep validates step i (0-based) strictly against its tool's input
+// struct and returns the args to send (eval aliases folded into js), the
+// daemon method, and whether the tool returns data rather than an action
+// result. Errors name the step, its tool and the offending argument.
+func checkStep(i int, s BatchStep) (args map[string]any, method string, plain bool, err error) {
+	errf := func(format string, a ...any) error {
+		return fmt.Errorf("batch step %d (%s): %s", i+1, s.Tool, fmt.Sprintf(format, a...))
+	}
+	t, ok := stepInputs[s.Tool]
+	if !ok {
+		return nil, "", false, errf("unknown tool; batch takes %s", strings.Join(stepOrder, ", "))
+	}
+	args = make(map[string]any, len(s.Args))
+	for k, v := range s.Args {
+		args[k] = v
+	}
+	if s.Tool == "eval" {
+		given := []string{}
+		for _, k := range append([]string{"js"}, evalAliases...) {
+			if _, ok := args[k]; ok {
+				given = append(given, k)
+			}
+		}
+		if len(given) > 1 {
+			sort.Strings(given)
+			return nil, "", false, errf("give the JavaScript in one argument, not both %q and %q", given[0], given[1])
+		}
+		if len(given) == 1 && given[0] != "js" {
+			args["js"] = args[given[0]]
+			delete(args, given[0])
+		}
+	}
+	fields := stepFields[s.Tool]
+	known := map[string]bool{}
+	for _, f := range fields {
+		known[f.name] = true
+	}
+	keys := make([]string, 0, len(args))
+	for k := range args {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if !known[k] {
+			hint := ""
+			if batchLevel[k] {
+				hint = " (session and profile are set on the batch itself, and steps take no snapshot)"
+			}
+			return nil, "", false, errf("unknown argument %q; expected: %s%s", k, fieldNames(fields), hint)
+		}
+	}
+	for _, f := range fields {
+		if v, ok := args[f.name]; f.required && (!ok || v == nil) {
+			return nil, "", false, errf("missing required argument %q", f.name)
+		}
+	}
+	// Types: decode into the tool's own input struct.
+	b, err := json.Marshal(args)
+	if err != nil {
+		return nil, "", false, errf("%v", err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(reflect.New(t).Interface()); err != nil {
+		var te *json.UnmarshalTypeError
+		if errors.As(err, &te) {
+			return nil, "", false, errf("argument %q must be %s, not %s", te.Field, jsonKind(te.Type), te.Value)
+		}
+		return nil, "", false, errf("%v", err)
+	}
+	if s.Tool == "eval" {
+		if js, _ := args["js"].(string); strings.TrimSpace(js) == "" {
+			return nil, "", false, errf("js is empty")
+		}
+	}
+	method, plain, err = stepMethod(BatchStep{Tool: s.Tool, Args: args})
+	if err != nil {
+		return nil, "", false, errf("%v", err)
+	}
+	return args, method, plain, nil
+}
+
+// jsonKind names a Go type the way an MCP client sees it in the schema.
+func jsonKind(t reflect.Type) string {
+	switch t.Kind() {
+	case reflect.Float32, reflect.Float64, reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return "a number"
+	case reflect.Bool:
+		return "a boolean"
+	case reflect.String:
+		return "a string"
+	case reflect.Slice:
+		return "an array"
+	case reflect.Map, reflect.Struct:
+		return "an object"
+	}
+	return t.String()
+}
+
 // stepMethod maps a batch step to its daemon method, as the single tools do.
 // plain is true for tools that return data rather than an action result.
 func stepMethod(s BatchStep) (method string, plain bool, err error) {
@@ -37,7 +229,7 @@ func stepMethod(s BatchStep) (method string, plain bool, err error) {
 		if str("text") != "" {
 			return "keytype", false, nil
 		}
-		return "", false, fmt.Errorf("key: combo or text required")
+		return "", false, fmt.Errorf("combo or text required")
 	case "dialog":
 		_, accept := s.Args["accept"]
 		return "dialog", !accept, nil
@@ -46,7 +238,7 @@ func stepMethod(s BatchStep) (method string, plain bool, err error) {
 		case "back", "forward", "reload":
 			return a, false, nil
 		}
-		return "", false, fmt.Errorf("history: action must be back, forward or reload")
+		return "", false, fmt.Errorf("action must be back, forward or reload")
 	case "wait", "eval":
 		return s.Tool, true, nil
 	case "tabs":
@@ -54,9 +246,9 @@ func stepMethod(s BatchStep) (method string, plain bool, err error) {
 		if method, ok := m[str("action")]; ok {
 			return method, true, nil
 		}
-		return "", false, fmt.Errorf("tabs: action must be list, new, switch or close")
+		return "", false, fmt.Errorf("action must be list, new, switch or close")
 	}
-	return "", false, fmt.Errorf("unknown tool %q (batch takes navigate, click, type, select, hover, key, scroll, drag, upload, dialog, history, wait, eval, tabs)", s.Tool)
+	return "", false, fmt.Errorf("unknown tool %q (batch takes %s)", s.Tool, strings.Join(stepOrder, ", "))
 }
 
 // batchTool runs several actions in one call: no snapshot between steps
@@ -70,21 +262,23 @@ func (srv *server) batchTool(ctx context.Context, _ *mcp.CallToolRequest, in Bat
 		return fail(fmt.Errorf("at most %d steps", maxBatchSteps)), nil, nil
 	}
 	// Validate everything before acting, so a typo cannot leave a half-done form.
+	// Every step is checked before the first one runs.
 	methods := make([]string, len(in.Steps))
 	plains := make([]bool, len(in.Steps))
+	stepArgs := make([]map[string]any, len(in.Steps))
 	for i, s := range in.Steps {
-		m, p, err := stepMethod(s)
+		a, m, p, err := checkStep(i, s)
 		if err != nil {
-			return fail(fmt.Errorf("step %d: %w; nothing was executed", i+1, err)), nil, nil
+			return fail(fmt.Errorf("%w; nothing was executed", err)), nil, nil
 		}
-		methods[i], plains[i] = m, p
+		stepArgs[i], methods[i], plains[i] = a, m, p
 	}
 
 	var b strings.Builder
 	failed := 0
 	for i, s := range in.Steps {
 		params := map[string]any{}
-		for k, v := range s.Args {
+		for k, v := range stepArgs[i] {
 			params[k] = v
 		}
 		if in.Session != "" {

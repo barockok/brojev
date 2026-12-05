@@ -449,8 +449,10 @@ func (srv *server) register(s *mcp.Server) {
 	}, srv.runTool)
 	mcp.AddTool(s, &mcp.Tool{Name: "batch", Description: "Run several primitive actions in one call when you already know the steps, e.g. fill a form and submit: " +
 		"[{tool:'type',args:{ref:'e3',text:'Zurich'}},{tool:'click',args:{ref:'e7'}},{tool:'wait',args:{text:'Results'}}]. " +
-		"Args are those of the tool of the same name. No snapshot between steps (refs from the last snapshot stay valid while their elements exist); " +
-		"stops at the first failure and returns one line per step plus a final snapshot."}, srv.batchTool)
+		"Args are those of the tool of the same name and are checked before anything runs (an unknown or missing argument rejects the whole batch). " +
+		"No snapshot between steps (refs from the last snapshot stay valid while their elements exist); " +
+		"stops at the first failure and returns one line per step plus a final snapshot. " +
+		"Step args: " + batchArgsHelp() + "."}, srv.batchTool)
 	mcp.AddTool(s, &mcp.Tool{Name: "snapshot", Description: "List the current page's actionable elements (refs like e12, f2e5 for iframes) and visible text. In-view elements first, then offscreen ones (they can still be used directly)."}, srv.snapshotTool)
 	mcp.AddTool(s, &mcp.Tool{Name: "navigate", Description: "Load a URL in the current tab and return the new snapshot."}, action[NavigateIn](srv, "navigate"))
 	mcp.AddTool(s, &mcp.Tool{Name: "click", Description: "Click an element by ref (scrolls into view, waits until stable, refuses if covered) or at viewport coordinates. Supports right/double/modifier clicks."}, action[ClickIn](srv, "click"))
