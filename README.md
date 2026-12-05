@@ -184,6 +184,32 @@ BROJEV_HOME=/srv/brojev BROJEV_CDP_URL=http://127.0.0.1:9223 brojev daemon
 BROJEV_HOME=/srv/brojev BROJEV_NO_SPAWN=1 brojev mcp
 ```
 
+## Embedding brojev
+
+Another Go program can run brojev's whole engine in its own process (every MCP tool, including `run` with Jev, Turnstile and reCAPTCHA handling), without the daemon socket and without a child process:
+
+```go
+import "github.com/barockok/brojev/embed"
+
+eng, err := embed.Start(ctx, embed.Config{
+	Home:     "/var/lib/myapp/brojev", // profiles, downloads, chrome.log
+	Headless: true,
+	Env:      map[string]string{"OPENROUTER_API_KEY": key, "CAPSOLVER_API_KEY": cs},
+})
+if err != nil { ... }
+defer eng.Close(ctx)
+
+srv := eng.MCPServer("agent-42")    // *mcp.Server: serve it on any go-sdk transport
+raw, err := eng.Do(ctx, "agent-42", "snapshot", json.RawMessage(`{"session":"w"}`)) // or call methods directly
+for _, s := range eng.Sessions() { ... }                     // key, base, name, profile, lastUsed, tabs
+_ = eng.CloseSession(ctx, "agent-42#w")
+```
+
+- **One engine per process.** brojev reads its configuration from the process environment, so `Start` writes it there: `BROJEV_HOME` = `Config.Home`, every `Config.Env` entry (an empty value unsets), and it unsets `BROJEV_CDP_URL`, `BROJEV_NO_SPAWN`, `BROJEV_PIN_PROFILE`, `BROJEV_PROFILE`, `BROJEV_CHROME_PROFILE` and `BROJEV_ATTACH` unless `Config.Env` names them. A second `Start` fails until the first engine is closed.
+- **Keys** come from `Config.Env` (or variables the program already exported). `Home/env` is never read.
+- **Sessions**: `MCPServer(base)` acts for a session base; a call with `"session":"w"` uses the window `base#w`, one without it the base's own window (`base@<profile>`). Nothing closes sessions on its own in-process (there are no leases): retire idle ones with `Sessions` and `CloseSession`. At most 8 named sessions run at once.
+- **Chrome** starts on the first call that needs it and keeps running after `Close`, as it does after the daemon stops; the next `Start` on the same Home reattaches to it.
+
 ## Tests
 
 ```sh
@@ -192,6 +218,7 @@ BROJEV_E2E=1 go test ./internal/page/             # 15 browser tests on local fi
 BROJEV_E2E=1 go test ./internal/agent/            # Jev loop against a fake Jev server
 BROJEV_E2E=1 go test ./internal/mcpserver/        # MCP client -> server -> daemon -> Chrome
 BROJEV_E2E=1 go test ./internal/daemon/           # BROJEV_CDP_URL against a Chrome the test runs
+BROJEV_E2E=1 go test ./embed/                     # MCP client -> in-process engine -> Chrome
 brojev bench eval/tasks.json                      # live sites, real Jev (costs fractions of a cent)
 python3 eval/claude_bench.py --config brojev=a.json --config playwright=b.json   # inside Claude Code
 ```
