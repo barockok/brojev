@@ -54,6 +54,88 @@ var batchLevel = map[string]bool{"session": true, "profile": true, "snapshot": t
 // usual spellings is friendlier than an error, as long as only one is given.
 var evalAliases = []string{"expression", "script", "code"}
 
+// argAlias folds other names for one argument into it.
+type argAlias struct {
+	field string   // the canonical argument
+	what  string   // what it holds, for the "not both" error
+	names []string // accepted aliases
+}
+
+// stepAliases are the aliases each tool accepts. wait's time came from a
+// field report too: {"time":4000} was ignored and the wait returned at once.
+var stepAliases = map[string]argAlias{
+	"eval": {"js", "the JavaScript", evalAliases},
+	"wait": {"ms", "the delay", []string{"time"}},
+}
+
+// isAlias reports whether name is an alias (not the canonical argument) of
+// tool, so the description lists it next to its argument, not on its own.
+func isAlias(tool, name string) bool {
+	for _, n := range stepAliases[tool].names {
+		if n == name {
+			return true
+		}
+	}
+	return false
+}
+
+// foldAliases renames an alias in args to its canonical argument, refusing
+// more than one spelling of the same argument.
+func foldAliases(tool string, args map[string]any) error {
+	al, ok := stepAliases[tool]
+	if !ok {
+		return nil
+	}
+	given := []string{}
+	for _, k := range append([]string{al.field}, al.names...) {
+		if _, ok := args[k]; ok {
+			given = append(given, k)
+		}
+	}
+	if len(given) > 1 {
+		sort.Strings(given)
+		return fmt.Errorf("give %s in one argument, not both %q and %q", al.what, given[0], given[1])
+	}
+	if len(given) == 1 && given[0] != al.field {
+		args[al.field] = args[given[0]]
+		delete(args, given[0])
+	}
+	return nil
+}
+
+// maxWaitMS mirrors the engine's cap (daemon.MaxWaitMS).
+const maxWaitMS = 300000
+
+// checkWait enforces exactly one wait mode on folded args: text (with gone
+// and timeoutMs) or ms. The engine checks the same; checking here keeps a
+// bad step from rejecting a batch halfway through.
+func checkWait(args map[string]any) error {
+	txt, _ := args["text"].(string)
+	ms, hasMS := args["ms"]
+	switch {
+	case !hasMS && txt == "":
+		return errors.New("give text (wait for text) or ms (pause that many milliseconds)")
+	case hasMS && txt != "":
+		return errors.New("give text or ms, not both")
+	case !hasMS:
+		return nil
+	}
+	if g, _ := args["gone"].(bool); g || args["timeoutMs"] != nil {
+		return errors.New("gone and timeoutMs only apply to text; ms is a plain pause")
+	}
+	var n float64
+	switch v := ms.(type) {
+	case float64:
+		n = v
+	case int:
+		n = float64(v)
+	}
+	if n < 1 || n > maxWaitMS {
+		return fmt.Errorf("ms must be between 1 and %d, not %v", maxWaitMS, ms)
+	}
+	return nil
+}
+
 type stepField struct {
 	name     string
 	required bool
@@ -94,9 +176,14 @@ func batchArgsHelp() string {
 	for _, tool := range stepOrder {
 		var fs []string
 		for _, f := range stepFields[tool] {
+			al, aliased := stepAliases[tool]
 			switch {
-			case tool == "eval" && f.name == "js":
-				fs = append(fs, "js (required; or "+strings.Join(evalAliases, ", ")+")")
+			case isAlias(tool, f.name):
+				continue // listed with its argument
+			case aliased && f.name == al.field && f.required:
+				fs = append(fs, f.name+" (required; or "+strings.Join(al.names, ", ")+")")
+			case aliased && f.name == al.field:
+				fs = append(fs, f.name+" (or "+strings.Join(al.names, ", ")+")")
 			case f.required:
 				fs = append(fs, f.name+" (required)")
 			default:
@@ -132,21 +219,8 @@ func checkStep(i int, s BatchStep) (args map[string]any, method string, plain bo
 	for k, v := range s.Args {
 		args[k] = v
 	}
-	if s.Tool == "eval" {
-		given := []string{}
-		for _, k := range append([]string{"js"}, evalAliases...) {
-			if _, ok := args[k]; ok {
-				given = append(given, k)
-			}
-		}
-		if len(given) > 1 {
-			sort.Strings(given)
-			return nil, "", false, errf("give the JavaScript in one argument, not both %q and %q", given[0], given[1])
-		}
-		if len(given) == 1 && given[0] != "js" {
-			args["js"] = args[given[0]]
-			delete(args, given[0])
-		}
+	if err := foldAliases(s.Tool, args); err != nil {
+		return nil, "", false, errf("%v", err)
 	}
 	fields := stepFields[s.Tool]
 	known := map[string]bool{}
@@ -189,6 +263,11 @@ func checkStep(i int, s BatchStep) (args map[string]any, method string, plain bo
 	if s.Tool == "eval" {
 		if js, _ := args["js"].(string); strings.TrimSpace(js) == "" {
 			return nil, "", false, errf("js is empty")
+		}
+	}
+	if s.Tool == "wait" {
+		if err := checkWait(args); err != nil {
+			return nil, "", false, errf("%v", err)
 		}
 	}
 	method, plain, err = stepMethod(BatchStep{Tool: s.Tool, Args: args})
