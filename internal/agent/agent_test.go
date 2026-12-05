@@ -40,8 +40,9 @@ var (
 
 func TestMain(m *testing.M) {
 	if os.Getenv("BROJEV_E2E") != "1" {
+		// Unit tests still run; browser tests skip in newEnv.
 		fmt.Println("skipping browser tests; set BROJEV_E2E=1")
-		os.Exit(0)
+		os.Exit(m.Run())
 	}
 	dir, _ := os.MkdirTemp("", "brojev-agent-")
 	ln, _ := net.Listen("tcp", "127.0.0.1:0")
@@ -118,6 +119,9 @@ func (e *env) Switch(ctx context.Context, id string) (*page.Page, error) {
 }
 
 func newEnv(t *testing.T) *env {
+	if brw == nil {
+		t.Skip("set BROJEV_E2E=1")
+	}
 	ctx := context.Background()
 	info, err := brw.Open(ctx, "about:blank")
 	if err != nil {
@@ -314,5 +318,34 @@ func TestTurnstileSolvedBeforeJev(t *testing.T) {
 	}
 	if !strings.Contains(out.Snapshot, "TURNSTILE: solved") {
 		t.Fatalf("snapshot:\n%s", out.Snapshot)
+	}
+}
+
+const toggleHTML = `<!doctype html><title>draw</title>
+<button aria-pressed=false onclick="pick(this)">Rectangle</button><button aria-pressed=false onclick="pick(this)">Diamond</button>
+<script>function pick(b){document.querySelectorAll('button').forEach(x=>x.setAttribute('aria-pressed', x===b))}</script>`
+
+// Field report: ~30 steps toggling Rectangle/Diamond in Excalidraw with
+// nothing drawn. Each click changes the page (pressed state), so the
+// "no progress" check never fired; the page only cycles between two states.
+func TestRepeatingCycleIsStuck(t *testing.T) {
+	e := newEnv(t)
+	n := 0
+	j, _ := fakeJev(t, func(r *req) (string, string, float64) {
+		n++
+		if n%2 == 1 {
+			return "CLICK", index(r, "Rectangle"), 0.9
+		}
+		return "CLICK", index(r, "Diamond"), 0.9
+	})
+	out, err := (&Runner{Jev: j, Env: e}).Run(context.Background(), Task{Goal: "draw a rectangle", URL: "data:text/html," + toggleHTML})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Status != "stuck" || !strings.Contains(out.Reason, "Rectangle") || !strings.Contains(out.Reason, "Diamond") || len(out.Steps) != 6 {
+		t.Fatalf("outcome: %s %q steps=%d", out.Status, out.Reason, len(out.Steps))
+	}
+	if !strings.Contains(out.Snapshot, "Rectangle") {
+		t.Fatal("stuck must hand back the page")
 	}
 }

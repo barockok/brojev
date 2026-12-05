@@ -33,6 +33,11 @@ type Status struct {
 	Reason     string  `json:"reason,omitempty"`
 }
 
+// Present reports whether a widget was detected, in any state. Replies
+// carry the status only then: an "absent" object on every eval, snapshot
+// and action is noise to the agent reading it.
+func (s *Status) Present() bool { return s != nil && s.Detected && s.State != StateAbsent }
+
 // Line renders the one line added to snapshots and action replies. Absent and
 // idle widgets render nothing.
 func (s *Status) Line() string {
