@@ -62,7 +62,7 @@ func stepMethod(s BatchStep) (method string, plain bool, err error) {
 // batchTool runs several actions in one call: no snapshot between steps
 // (refs from the last snapshot stay valid while their elements exist), one
 // line per step, and one snapshot at the end.
-func batchTool(ctx context.Context, _ *mcp.CallToolRequest, in BatchIn) (*mcp.CallToolResult, any, error) {
+func (srv *server) batchTool(ctx context.Context, _ *mcp.CallToolRequest, in BatchIn) (*mcp.CallToolResult, any, error) {
 	if len(in.Steps) == 0 {
 		return fail(fmt.Errorf("steps required")), nil, nil
 	}
@@ -96,7 +96,7 @@ func batchTool(ctx context.Context, _ *mcp.CallToolRequest, in BatchIn) (*mcp.Ca
 		if !plains[i] {
 			params["snapshot"] = false
 		}
-		raw, err := call(ctx, methods[i], params)
+		raw, err := srv.call(ctx, methods[i], params)
 		label := fmt.Sprintf("%d. %s", i+1, s.Tool)
 		if ref, _ := s.Args["ref"].(string); ref != "" {
 			label += " " + ref
@@ -123,7 +123,7 @@ func batchTool(ctx context.Context, _ *mcp.CallToolRequest, in BatchIn) (*mcp.Ca
 	}
 
 	if in.Snapshot == nil || *in.Snapshot {
-		raw, err := call(ctx, "snapshot", map[string]any{"session": in.Session, "profile": in.Profile})
+		raw, err := srv.call(ctx, "snapshot", map[string]any{"session": in.Session, "profile": in.Profile})
 		if err != nil {
 			fmt.Fprintf(&b, "snapshot failed: %v\n", err)
 		} else {

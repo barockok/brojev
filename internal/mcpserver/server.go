@@ -1,5 +1,7 @@
-// Package mcpserver exposes brojev to Claude Code over MCP (stdio). It is a
-// thin layer: every tool forwards to brojevd, which owns the browser.
+// Package mcpserver exposes brojev over MCP. It is a thin layer: every tool
+// goes through a Caller to the engine that owns the browser. New (stdio, the
+// brojev-mcp process) uses brojevd over its unix socket; NewWithCaller lets
+// package embed run the same tools against an in-process engine.
 package mcpserver
 
 import (
@@ -11,12 +13,10 @@ import (
 	"github.com/barockok/brojev/internal/version"
 	"os"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/barockok/brojev/internal/daemon"
 	"github.com/barockok/brojev/internal/recaptcha"
 	"github.com/barockok/brojev/internal/turnstile"
 )
@@ -26,13 +26,51 @@ func Run(ctx context.Context) error {
 	return New().Run(ctx, &mcp.StdioTransport{})
 }
 
+// New builds the stdio server of a brojev-mcp process: every tool goes to
+// brojevd over its unix socket (started on demand), under this process's
+// session base, with the pin of its MCP config.
 func New() *mcp.Server {
+	return NewWithCaller(&socketCaller{}, Options{SessionBase: defaultSessionBase(), Pin: pinFromEnv()})
+}
+
+// Caller carries one tool call to the engine. session is the server's
+// session base; params is the tool input (any JSON-marshallable value).
+// The result is the engine's JSON reply.
+type Caller interface {
+	Call(ctx context.Context, session, method string, params any) (json.RawMessage, error)
+}
+
+// Options configure a server built with NewWithCaller.
+type Options struct {
+	// SessionBase names this server to the engine: its windows are
+	// SessionBase and SessionBase#<name>. Empty picks a random one.
+	SessionBase string
+	// Pin keeps every call on one profile, like BROJEV_PIN_PROFILE does for
+	// the stdio server. Empty lets the agent choose.
+	Pin string
+}
+
+// server is one MCP server's state. It used to be package globals (pin,
+// session id, lease, forwarded keys); as a struct, two servers can live in
+// one process with different session bases and pins (package embed).
+type server struct {
+	caller Caller
+	base   string
+	pin    string
+}
+
+// NewWithCaller builds brojev's MCP server with every tool going through c.
+func NewWithCaller(c Caller, opts Options) *mcp.Server {
+	srv := &server{caller: c, base: opts.SessionBase, pin: strings.TrimSpace(opts.Pin)}
+	if srv.base == "" {
+		srv.base = randomSessionBase()
+	}
 	text := instructions
-	if pinned = pinFromEnv(); pinned != "" {
-		text += "\nThis server is pinned to the profile \"" + pinned + "\": every session runs there and no other profile can be chosen."
+	if srv.pin != "" {
+		text += "\nThis server is pinned to the profile \"" + srv.pin + "\": every session runs there and no other profile can be chosen."
 	}
 	s := mcp.NewServer(&mcp.Implementation{Name: "brojev", Version: version.Version}, &mcp.ServerOptions{Instructions: text})
-	register(s)
+	srv.register(s)
 	return s
 }
 
@@ -58,9 +96,6 @@ type Sess struct {
 // server's env to keep an agent on that profile: it cannot pick another one
 // or change the profile list. Unset, the agent chooses freely.
 const PinEnv = "BROJEV_PIN_PROFILE"
-
-// pinned is the pin of this process, read once when the server is built.
-var pinned string
 
 // pinFromEnv reads the pin: the plugin setting (which arrives as an
 // unexpanded "${...}" placeholder when unset) wins over the variable.
@@ -104,92 +139,33 @@ func applyPin(pin, method string, params any) (any, error) {
 	return m, nil
 }
 
-// sessionID names this brojev-mcp process to the daemon. A Claude Code
+// defaultSessionBase names a brojev-mcp process to the daemon. A Claude Code
 // session keeps one id across an /mcp reconnect, so it finds its window again.
-var sessionID = func() string {
+func defaultSessionBase() string {
 	if v := os.Getenv("BROJEV_SESSION"); v != "" {
 		return v
 	}
 	if v := os.Getenv("CLAUDE_CODE_SESSION_ID"); v != "" {
 		return v
 	}
+	return randomSessionBase()
+}
+
+func randomSessionBase() string {
 	var b [6]byte
 	_, _ = rand.Read(b[:])
 	return "mcp-" + hex.EncodeToString(b[:])
-}()
-
-var lease struct {
-	sync.Mutex
-	l *daemon.LeaseConn
 }
 
-// forwardedKeys dedupes key forwarding: the daemon only needs a key it did
-// not inherit (for example a CapSolver key set after it started).
-var forwardedKeys struct {
-	sync.Mutex
-	fp string
-}
-
-// forwardKeysOnce sends the key environment to the daemon when it changed
-// since this MCP process last sent it. Page tools need the keys too: the
-// Turnstile fallback reads CAPSOLVER_API_KEY inside the daemon.
-func forwardKeysOnce(ctx context.Context) error {
-	keys := daemon.KeyEnv()
-	b, err := json.Marshal(keys)
-	if err != nil {
-		return err
-	}
-	fp := string(b)
-	forwardedKeys.Lock()
-	defer forwardedKeys.Unlock()
-	if fp == forwardedKeys.fp {
-		return nil
-	}
-	if err := daemon.CallAs(ctx, sessionID, "keys", keys, nil); err != nil {
-		return err
-	}
-	forwardedKeys.fp = fp
-	return nil
-}
-
-// holdLease keeps one connection open to the daemon so it knows this process
-// is alive, and re-opens it after a daemon restart. Best effort: without it
-// sessions are simply never cleaned up.
-func holdLease(ctx context.Context) {
-	lease.Lock()
-	defer lease.Unlock()
-	if lease.l != nil {
-		select {
-		case <-lease.l.Done():
-			lease.l = nil
-		default:
-			return
-		}
-	}
-	if l, err := daemon.Lease(ctx, sessionID); err == nil {
-		lease.l = l
-	}
-}
-
-func call(ctx context.Context, method string, params any) (json.RawMessage, error) {
+// call runs one tool call under this server's session base and pin.
+func (s *server) call(ctx context.Context, method string, params any) (json.RawMessage, error) {
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Minute)
 	defer cancel()
-	if err := daemon.Ensure(ctx); err != nil {
-		return nil, err
-	}
-	holdLease(ctx)
-	// A missing key must not break primitives; run returns the error so a
-	// missing Jev key is reported where it matters.
-	if err := forwardKeysOnce(ctx); err != nil && method == "run" {
-		return nil, err
-	}
-	params, err := applyPin(pinned, method, params)
+	params, err := applyPin(s.pin, method, params)
 	if err != nil {
 		return nil, err
 	}
-	var out json.RawMessage
-	err = daemon.CallAs(ctx, sessionID, method, params, &out)
-	return out, err
+	return s.caller.Call(ctx, s.base, method, params)
 }
 
 func text(s string) *mcp.CallToolResult {
@@ -203,7 +179,7 @@ func fail(err error) *mcp.CallToolResult {
 }
 
 // action forwards an input-producing tool and renders its reply.
-func action[In any](method string) mcp.ToolHandlerFor[In, any] {
+func action[In any](s *server, method string) mcp.ToolHandlerFor[In, any] {
 	return func(ctx context.Context, _ *mcp.CallToolRequest, in In) (*mcp.CallToolResult, any, error) {
 		params, err := toParams(in)
 		if err != nil {
@@ -212,7 +188,7 @@ func action[In any](method string) mcp.ToolHandlerFor[In, any] {
 		if _, set := params["snapshot"]; !set {
 			params["snapshot"] = true
 		}
-		raw, err := call(ctx, method, params)
+		raw, err := s.call(ctx, method, params)
 		if err != nil {
 			return fail(err), nil, nil
 		}
@@ -221,13 +197,13 @@ func action[In any](method string) mcp.ToolHandlerFor[In, any] {
 }
 
 // plain forwards a tool and returns its JSON reply as text.
-func plain[In any](method string) mcp.ToolHandlerFor[In, any] {
+func plain[In any](s *server, method string) mcp.ToolHandlerFor[In, any] {
 	return func(ctx context.Context, _ *mcp.CallToolRequest, in In) (*mcp.CallToolResult, any, error) {
 		params, err := toParams(in)
 		if err != nil {
 			return fail(err), nil, nil
 		}
-		raw, err := call(ctx, method, params)
+		raw, err := s.call(ctx, method, params)
 		if err != nil {
 			return fail(err), nil, nil
 		}
@@ -465,44 +441,44 @@ type StateIn struct {
 	Path   string `json:"path,omitempty" jsonschema:"JSON file (default: one per session and profile under ~/.brojev, e.g. state.json)"`
 }
 
-func register(s *mcp.Server) {
+func (srv *server) register(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{Name: "run", Description: "Fast path: complete one browser sub-task autonomously (Jev decides each step in ~200 ms). " +
 		"Returns status (done, blocked, needs_claude, budget, error), the steps taken, and the final page snapshot. " +
 		"Give a concrete goal and any values you already know. On needs_claude/blocked, continue with the primitive tools.",
-	}, runTool)
+	}, srv.runTool)
 	mcp.AddTool(s, &mcp.Tool{Name: "batch", Description: "Run several primitive actions in one call when you already know the steps, e.g. fill a form and submit: " +
 		"[{tool:'type',args:{ref:'e3',text:'Zurich'}},{tool:'click',args:{ref:'e7'}},{tool:'wait',args:{text:'Results'}}]. " +
 		"Args are those of the tool of the same name. No snapshot between steps (refs from the last snapshot stay valid while their elements exist); " +
-		"stops at the first failure and returns one line per step plus a final snapshot."}, batchTool)
-	mcp.AddTool(s, &mcp.Tool{Name: "snapshot", Description: "List the current page's actionable elements (refs like e12, f2e5 for iframes) and visible text. In-view elements first, then offscreen ones (they can still be used directly)."}, snapshotTool)
-	mcp.AddTool(s, &mcp.Tool{Name: "navigate", Description: "Load a URL in the current tab and return the new snapshot."}, action[NavigateIn]("navigate"))
-	mcp.AddTool(s, &mcp.Tool{Name: "click", Description: "Click an element by ref (scrolls into view, waits until stable, refuses if covered) or at viewport coordinates. Supports right/double/modifier clicks."}, action[ClickIn]("click"))
-	mcp.AddTool(s, &mcp.Tool{Name: "type", Description: "Focus a text field and enter text (replaces content by default). Works for inputs, textareas, contenteditable editors and native date/time inputs."}, action[TypeIn]("type"))
-	mcp.AddTool(s, &mcp.Tool{Name: "select", Description: "Choose options of a native <select> by value or label. For custom dropdowns, click instead."}, action[SelectIn]("select"))
-	mcp.AddTool(s, &mcp.Tool{Name: "hover", Description: "Move the mouse over an element (reveals hover menus and tooltips)."}, action[RefIn]("hover"))
-	mcp.AddTool(s, &mcp.Tool{Name: "key", Description: "Press a key combo on the focused element (Enter, Escape, Tab, arrows, ControlOrMeta+A...), or type text key by key."}, keyTool)
-	mcp.AddTool(s, &mcp.Tool{Name: "scroll", Description: "Wheel-scroll the page or a nested scroll container."}, action[ScrollIn]("scroll"))
-	mcp.AddTool(s, &mcp.Tool{Name: "drag", Description: "Drag from one element to another (HTML5 drag-and-drop and pointer-based), or between coordinates."}, action[DragIn]("drag"))
-	mcp.AddTool(s, &mcp.Tool{Name: "upload", Description: "Attach files to a file input, or to a button that opens a file chooser (the OS dialog is never shown)."}, action[UploadIn]("upload"))
-	mcp.AddTool(s, &mcp.Tool{Name: "dialog", Description: "Read or handle an open alert/confirm/prompt/beforeunload dialog. While one is open, other page actions fail."}, dialogTool)
-	mcp.AddTool(s, &mcp.Tool{Name: "history", Description: "Go back, forward, or reload the current tab."}, historyTool)
-	mcp.AddTool(s, &mcp.Tool{Name: "wait", Description: "Wait until text appears (or disappears) in the page, including iframes."}, plain[WaitIn]("wait"))
-	mcp.AddTool(s, &mcp.Tool{Name: "screenshot", Description: "Capture the viewport (or full page) as an image, for canvas, maps, charts or visual checks."}, screenshotTool)
-	mcp.AddTool(s, &mcp.Tool{Name: "eval", Description: "Evaluate JavaScript in the page's main world and return the JSON result. Use sparingly; prefer the other tools."}, plain[EvalIn]("eval"))
-	mcp.AddTool(s, &mcp.Tool{Name: "tabs", Description: "List, open, switch to, or close tabs. New tabs opened by the page are reported after actions."}, tabsTool)
-	mcp.AddTool(s, &mcp.Tool{Name: "downloads", Description: "List downloads (saved to ~/.brojev/downloads under their real names) with state and path."}, plain[empty]("downloads"))
-	mcp.AddTool(s, &mcp.Tool{Name: "emulate", Description: "Emulate a device or environment: viewport/mobile/touch, geolocation, timezone, locale, color scheme, offline, and pre-granted permissions."}, emulateTool)
+		"stops at the first failure and returns one line per step plus a final snapshot."}, srv.batchTool)
+	mcp.AddTool(s, &mcp.Tool{Name: "snapshot", Description: "List the current page's actionable elements (refs like e12, f2e5 for iframes) and visible text. In-view elements first, then offscreen ones (they can still be used directly)."}, srv.snapshotTool)
+	mcp.AddTool(s, &mcp.Tool{Name: "navigate", Description: "Load a URL in the current tab and return the new snapshot."}, action[NavigateIn](srv, "navigate"))
+	mcp.AddTool(s, &mcp.Tool{Name: "click", Description: "Click an element by ref (scrolls into view, waits until stable, refuses if covered) or at viewport coordinates. Supports right/double/modifier clicks."}, action[ClickIn](srv, "click"))
+	mcp.AddTool(s, &mcp.Tool{Name: "type", Description: "Focus a text field and enter text (replaces content by default). Works for inputs, textareas, contenteditable editors and native date/time inputs."}, action[TypeIn](srv, "type"))
+	mcp.AddTool(s, &mcp.Tool{Name: "select", Description: "Choose options of a native <select> by value or label. For custom dropdowns, click instead."}, action[SelectIn](srv, "select"))
+	mcp.AddTool(s, &mcp.Tool{Name: "hover", Description: "Move the mouse over an element (reveals hover menus and tooltips)."}, action[RefIn](srv, "hover"))
+	mcp.AddTool(s, &mcp.Tool{Name: "key", Description: "Press a key combo on the focused element (Enter, Escape, Tab, arrows, ControlOrMeta+A...), or type text key by key."}, srv.keyTool)
+	mcp.AddTool(s, &mcp.Tool{Name: "scroll", Description: "Wheel-scroll the page or a nested scroll container."}, action[ScrollIn](srv, "scroll"))
+	mcp.AddTool(s, &mcp.Tool{Name: "drag", Description: "Drag from one element to another (HTML5 drag-and-drop and pointer-based), or between coordinates."}, action[DragIn](srv, "drag"))
+	mcp.AddTool(s, &mcp.Tool{Name: "upload", Description: "Attach files to a file input, or to a button that opens a file chooser (the OS dialog is never shown)."}, action[UploadIn](srv, "upload"))
+	mcp.AddTool(s, &mcp.Tool{Name: "dialog", Description: "Read or handle an open alert/confirm/prompt/beforeunload dialog. While one is open, other page actions fail."}, srv.dialogTool)
+	mcp.AddTool(s, &mcp.Tool{Name: "history", Description: "Go back, forward, or reload the current tab."}, srv.historyTool)
+	mcp.AddTool(s, &mcp.Tool{Name: "wait", Description: "Wait until text appears (or disappears) in the page, including iframes."}, plain[WaitIn](srv, "wait"))
+	mcp.AddTool(s, &mcp.Tool{Name: "screenshot", Description: "Capture the viewport (or full page) as an image, for canvas, maps, charts or visual checks."}, srv.screenshotTool)
+	mcp.AddTool(s, &mcp.Tool{Name: "eval", Description: "Evaluate JavaScript in the page's main world and return the JSON result. Use sparingly; prefer the other tools."}, plain[EvalIn](srv, "eval"))
+	mcp.AddTool(s, &mcp.Tool{Name: "tabs", Description: "List, open, switch to, or close tabs. New tabs opened by the page are reported after actions."}, srv.tabsTool)
+	mcp.AddTool(s, &mcp.Tool{Name: "downloads", Description: "List downloads (saved to ~/.brojev/downloads under their real names) with state and path."}, plain[empty](srv, "downloads"))
+	mcp.AddTool(s, &mcp.Tool{Name: "emulate", Description: "Emulate a device or environment: viewport/mobile/touch, geolocation, timezone, locale, color scheme, offline, and pre-granted permissions."}, srv.emulateTool)
 	mcp.AddTool(s, &mcp.Tool{Name: "profile", Description: "List, inspect or add the Chrome profiles brojev can drive, or set the default one. Each profile keeps its own logins and runs its own Chrome; " +
 		"to work on one, pass profile=<name> on the calls of a session. " +
-		"The real Chrome profile only with the user's consent: it exposes their personal sessions and sends page text to the Jev API."}, plain[ProfileIn]("profile"))
-	mcp.AddTool(s, &mcp.Tool{Name: "state", Description: "Save or load login state (all cookies plus localStorage of the current origin) to a JSON file."}, stateTool)
+		"The real Chrome profile only with the user's consent: it exposes their personal sessions and sends page text to the Jev API."}, plain[ProfileIn](srv, "profile"))
+	mcp.AddTool(s, &mcp.Tool{Name: "state", Description: "Save or load login state (all cookies plus localStorage of the current origin) to a JSON file."}, srv.stateTool)
 }
 
-func runTool(ctx context.Context, _ *mcp.CallToolRequest, in RunIn) (*mcp.CallToolResult, any, error) {
+func (srv *server) runTool(ctx context.Context, _ *mcp.CallToolRequest, in RunIn) (*mcp.CallToolResult, any, error) {
 	if strings.TrimSpace(in.Goal) == "" {
 		return fail(fmt.Errorf("goal required")), nil, nil
 	}
-	raw, err := call(ctx, "run", in)
+	raw, err := srv.call(ctx, "run", in)
 	if err != nil {
 		return fail(err), nil, nil
 	}
@@ -562,8 +538,8 @@ func runTool(ctx context.Context, _ *mcp.CallToolRequest, in RunIn) (*mcp.CallTo
 	return text(b.String()), nil, nil
 }
 
-func snapshotTool(ctx context.Context, _ *mcp.CallToolRequest, in SnapshotIn) (*mcp.CallToolResult, any, error) {
-	raw, err := call(ctx, "snapshot", in)
+func (srv *server) snapshotTool(ctx context.Context, _ *mcp.CallToolRequest, in SnapshotIn) (*mcp.CallToolResult, any, error) {
+	raw, err := srv.call(ctx, "snapshot", in)
 	if err != nil {
 		return fail(err), nil, nil
 	}
@@ -576,42 +552,42 @@ func snapshotTool(ctx context.Context, _ *mcp.CallToolRequest, in SnapshotIn) (*
 	return text(s.Text), nil, nil
 }
 
-func keyTool(ctx context.Context, req *mcp.CallToolRequest, in KeyIn) (*mcp.CallToolResult, any, error) {
+func (srv *server) keyTool(ctx context.Context, req *mcp.CallToolRequest, in KeyIn) (*mcp.CallToolResult, any, error) {
 	if in.Combo == "" && in.Text == "" {
 		return fail(fmt.Errorf("combo or text required")), nil, nil
 	}
 	if in.Combo != "" {
-		return action[KeyIn]("key")(ctx, req, in)
+		return action[KeyIn](srv, "key")(ctx, req, in)
 	}
-	return action[KeyIn]("keytype")(ctx, req, in)
+	return action[KeyIn](srv, "keytype")(ctx, req, in)
 }
 
-func dialogTool(ctx context.Context, req *mcp.CallToolRequest, in DialogIn) (*mcp.CallToolResult, any, error) {
+func (srv *server) dialogTool(ctx context.Context, req *mcp.CallToolRequest, in DialogIn) (*mcp.CallToolResult, any, error) {
 	if in.Accept == nil {
-		return plain[DialogIn]("dialog")(ctx, req, in)
+		return plain[DialogIn](srv, "dialog")(ctx, req, in)
 	}
-	return action[DialogIn]("dialog")(ctx, req, in)
+	return action[DialogIn](srv, "dialog")(ctx, req, in)
 }
 
-func historyTool(ctx context.Context, req *mcp.CallToolRequest, in HistoryIn) (*mcp.CallToolResult, any, error) {
+func (srv *server) historyTool(ctx context.Context, req *mcp.CallToolRequest, in HistoryIn) (*mcp.CallToolResult, any, error) {
 	switch in.Action {
 	case "back", "forward", "reload":
-		return action[HistoryIn](in.Action)(ctx, req, in)
+		return action[HistoryIn](srv, in.Action)(ctx, req, in)
 	}
 	return fail(fmt.Errorf("action must be back, forward or reload")), nil, nil
 }
 
-func tabsTool(ctx context.Context, req *mcp.CallToolRequest, in TabsIn) (*mcp.CallToolResult, any, error) {
+func (srv *server) tabsTool(ctx context.Context, req *mcp.CallToolRequest, in TabsIn) (*mcp.CallToolResult, any, error) {
 	m := map[string]string{"": "tabs", "list": "tabs", "new": "tab_new", "switch": "tab_switch", "close": "tab_close"}
 	method, ok := m[in.Action]
 	if !ok {
 		return fail(fmt.Errorf("action must be list, new, switch or close")), nil, nil
 	}
-	return plain[TabsIn](method)(ctx, req, in)
+	return plain[TabsIn](srv, method)(ctx, req, in)
 }
 
-func screenshotTool(ctx context.Context, _ *mcp.CallToolRequest, in ScreenshotIn) (*mcp.CallToolResult, any, error) {
-	raw, err := call(ctx, "screenshot", in)
+func (srv *server) screenshotTool(ctx context.Context, _ *mcp.CallToolRequest, in ScreenshotIn) (*mcp.CallToolResult, any, error) {
+	raw, err := srv.call(ctx, "screenshot", in)
 	if err != nil {
 		return fail(err), nil, nil
 	}
@@ -631,21 +607,21 @@ func screenshotTool(ctx context.Context, _ *mcp.CallToolRequest, in ScreenshotIn
 	}}, nil, nil
 }
 
-func emulateTool(ctx context.Context, req *mcp.CallToolRequest, in EmulateIn) (*mcp.CallToolResult, any, error) {
+func (srv *server) emulateTool(ctx context.Context, req *mcp.CallToolRequest, in EmulateIn) (*mcp.CallToolResult, any, error) {
 	if len(in.Permissions) > 0 {
-		if _, err := call(ctx, "grant", map[string]any{"permissions": in.Permissions, "session": in.Session, "profile": in.Profile}); err != nil {
+		if _, err := srv.call(ctx, "grant", map[string]any{"permissions": in.Permissions, "session": in.Session, "profile": in.Profile}); err != nil {
 			return fail(err), nil, nil
 		}
 	}
-	return plain[EmulateIn]("emulate")(ctx, req, in)
+	return plain[EmulateIn](srv, "emulate")(ctx, req, in)
 }
 
-func stateTool(ctx context.Context, req *mcp.CallToolRequest, in StateIn) (*mcp.CallToolResult, any, error) {
+func (srv *server) stateTool(ctx context.Context, req *mcp.CallToolRequest, in StateIn) (*mcp.CallToolResult, any, error) {
 	switch in.Action {
 	case "save":
-		return plain[StateIn]("state_save")(ctx, req, in)
+		return plain[StateIn](srv, "state_save")(ctx, req, in)
 	case "load":
-		return plain[StateIn]("state_load")(ctx, req, in)
+		return plain[StateIn](srv, "state_load")(ctx, req, in)
 	}
 	return fail(fmt.Errorf("action must be save or load")), nil, nil
 }
