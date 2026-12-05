@@ -23,6 +23,7 @@ func TestStepMethod(t *testing.T) {
 		{BatchStep{Tool: "history", Args: map[string]any{"action": "up"}}, "", false, true},
 		{BatchStep{Tool: "tabs", Args: map[string]any{"action": "new"}}, "tab_new", true, false},
 		{BatchStep{Tool: "wait"}, "wait", true, false},
+		{BatchStep{Tool: "fetch", Args: map[string]any{"url": "https://x.test/"}}, "fetch", true, false},
 		{BatchStep{Tool: "run"}, "", false, true},
 		{BatchStep{Tool: "screenshot"}, "", false, true},
 	}
@@ -60,6 +61,19 @@ func TestCheckStep(t *testing.T) {
 		{"drag xy", BatchStep{Tool: "drag", Args: map[string]any{"x": 1, "y": 2, "x2": 3, "y2": 4}}, "", nil},
 		{"unknown tool", BatchStep{Tool: "teleport"}, `batch step 1 (teleport): unknown tool; batch takes navigate, click`, nil},
 		{"key needs one", BatchStep{Tool: "key"}, `batch step 1 (key): combo or text required`, nil},
+		// Field report: {"tool":"wait","args":{"time":4000}} returned at once.
+		{"wait ms", BatchStep{Tool: "wait", Args: map[string]any{"ms": 4000}}, "", map[string]any{"ms": 4000}},
+		{"wait time alias", BatchStep{Tool: "wait", Args: map[string]any{"time": 4000}}, "", map[string]any{"ms": 4000}},
+		{"wait text", BatchStep{Tool: "wait", Args: map[string]any{"text": "Done", "gone": true, "timeoutMs": 500}}, "", nil},
+		{"wait neither", BatchStep{Tool: "wait"}, `batch step 1 (wait): give text (wait for text) or ms (pause that many milliseconds)`, nil},
+		{"wait both", BatchStep{Tool: "wait", Args: map[string]any{"text": "x", "ms": 10}}, `batch step 1 (wait): give text or ms, not both`, nil},
+		{"wait ms and time", BatchStep{Tool: "wait", Args: map[string]any{"ms": 1, "time": 2}}, `batch step 1 (wait): give the delay in one argument, not both "ms" and "time"`, nil},
+		{"wait ms zero", BatchStep{Tool: "wait", Args: map[string]any{"ms": 0}}, `batch step 1 (wait): ms must be between 1 and 300000, not 0`, nil},
+		{"wait ms too long", BatchStep{Tool: "wait", Args: map[string]any{"ms": 300001}}, `ms must be between 1 and 300000`, nil},
+		{"wait ms fraction", BatchStep{Tool: "wait", Args: map[string]any{"ms": 1.5}}, `argument "ms" must be a number`, nil},
+		{"fetch url", BatchStep{Tool: "fetch", Args: map[string]any{"url": "https://x.test/a.pdf"}}, "", nil},
+		{"fetch missing url", BatchStep{Tool: "fetch"}, `batch step 1 (fetch): missing required argument "url"`, nil},
+		{"wait ms with gone", BatchStep{Tool: "wait", Args: map[string]any{"ms": 5, "gone": true}}, `gone and timeoutMs only apply to text`, nil},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -152,6 +166,8 @@ func TestBatchDescription(t *testing.T) {
 		"eval: js (required; or expression, script, code)",
 		"drag: from, to, x, y, x2, y2",
 		"history: action (required)",
+		"wait: text, gone, timeoutMs, ms (or time)",
+		"fetch: url (required)",
 	} {
 		if !strings.Contains(desc, want) {
 			t.Errorf("description lacks %q:\n%s", want, desc)
@@ -161,5 +177,30 @@ func TestBatchDescription(t *testing.T) {
 		if !strings.Contains(desc, tool+":") {
 			t.Errorf("description lacks tool %s", tool)
 		}
+	}
+}
+
+// The single wait tool takes the same arguments as a wait step: time is an
+// alias of ms, and exactly one of text and ms is given.
+func TestWaitTool(t *testing.T) {
+	f := &fakeCaller{answers: map[string]string{"wait": `{"ok":true,"ms":5}`}}
+	cs := connect(t, f, Options{SessionBase: "b"})
+	if res, out := callTool(t, cs, "wait", map[string]any{"time": 4000}); res.IsError {
+		t.Fatalf("time alias: %q", out)
+	}
+	if c := f.last(t); c.method != "wait" || c.params["ms"] != float64(4000) || c.params["time"] != nil {
+		t.Fatalf("wait call: %+v", c)
+	}
+	for _, bad := range []map[string]any{{}, {"text": "a", "ms": 3}, {"ms": 1, "time": 1}, {"ms": -1}} {
+		f.calls = nil
+		if res, out := callTool(t, cs, "wait", bad); !res.IsError || !strings.Contains(out, "wait:") {
+			t.Errorf("%v: %v %q", bad, res.IsError, out)
+		}
+		if len(f.calls) != 0 {
+			t.Errorf("%v reached the engine", bad)
+		}
+	}
+	if res, out := callTool(t, cs, "wait", map[string]any{"text": "ok"}); res.IsError {
+		t.Fatalf("text: %q", out)
 	}
 }

@@ -378,14 +378,24 @@ type DialogIn struct {
 
 type WaitIn struct {
 	Sess
-	Text      string `json:"text" jsonschema:"text to wait for (any frame)"`
+	Text      string `json:"text,omitempty" jsonschema:"text to wait for (any frame)"`
 	Gone      bool   `json:"gone,omitempty" jsonschema:"wait for the text to disappear instead"`
-	TimeoutMS int    `json:"timeoutMs,omitempty" jsonschema:"default 10000"`
+	TimeoutMS int    `json:"timeoutMs,omitempty" jsonschema:"how long to wait for the text (default 10000)"`
+	MS        *int   `json:"ms,omitempty" jsonschema:"instead of text: pause this many milliseconds (1 to 300000)"`
+	// Time is in the schema (not only in batch steps) because the single
+	// tool's input is strict: an agent's {"time":4000} must not be refused
+	// here when the batch step takes it.
+	Time *int `json:"time,omitempty" jsonschema:"alias of ms"`
 }
 
 type EvalIn struct {
 	Sess
 	JS string `json:"js" jsonschema:"JavaScript expression evaluated in the page (promises are awaited); returns JSON"`
+}
+
+type FetchIn struct {
+	Sess
+	URL string `json:"url" jsonschema:"http or https URL to download with the current page's cookies, referrer and origin"`
 }
 
 type TabsIn struct {
@@ -465,9 +475,13 @@ func (srv *server) register(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{Name: "upload", Description: "Attach files to a file input, or to a button that opens a file chooser (the OS dialog is never shown)."}, action[UploadIn](srv, "upload"))
 	mcp.AddTool(s, &mcp.Tool{Name: "dialog", Description: "Read or handle an open alert/confirm/prompt/beforeunload dialog. While one is open, other page actions fail."}, srv.dialogTool)
 	mcp.AddTool(s, &mcp.Tool{Name: "history", Description: "Go back, forward, or reload the current tab."}, srv.historyTool)
-	mcp.AddTool(s, &mcp.Tool{Name: "wait", Description: "Wait until text appears (or disappears) in the page, including iframes."}, plain[WaitIn](srv, "wait"))
+	mcp.AddTool(s, &mcp.Tool{Name: "wait", Description: "Wait until text appears (or disappears with gone) in the page, including iframes, for up to timeoutMs; " +
+		"or pause for ms milliseconds (time is an alias). Give exactly one of text and ms. Returns {\"ok\":true,\"ms\":<elapsed>}."}, srv.waitTool)
 	mcp.AddTool(s, &mcp.Tool{Name: "screenshot", Description: "Capture the viewport (or full page) as an image, for canvas, maps, charts or visual checks."}, srv.screenshotTool)
 	mcp.AddTool(s, &mcp.Tool{Name: "eval", Description: "Evaluate JavaScript in the page's main world and return the JSON result. Use sparingly; prefer the other tools."}, plain[EvalIn](srv, "eval"))
+	mcp.AddTool(s, &mcp.Tool{Name: "fetch", Description: "Download a URL as the current page would (its cookies, referrer and origin) and save the body to a file under ~/.brojev/fetched, " +
+		"for files behind a login or links that need the page's session. Never use eval for this: its output is truncated. " +
+		"Returns {path, size, sha256, mime, status, url, via}; an HTTP error is reported in status, not as a failure. Limit 500 MB (BROJEV_FETCH_MAX_BYTES)."}, plain[FetchIn](srv, "fetch"))
 	mcp.AddTool(s, &mcp.Tool{Name: "tabs", Description: "List, open, switch to, or close tabs. New tabs opened by the page are reported after actions."}, srv.tabsTool)
 	mcp.AddTool(s, &mcp.Tool{Name: "downloads", Description: "List downloads (saved to ~/.brojev/downloads under their real names) with state and path."}, plain[empty](srv, "downloads"))
 	mcp.AddTool(s, &mcp.Tool{Name: "emulate", Description: "Emulate a device or environment: viewport/mobile/touch, geolocation, timezone, locale, color scheme, offline, and pre-granted permissions."}, srv.emulateTool)
@@ -563,6 +577,26 @@ func (srv *server) keyTool(ctx context.Context, req *mcp.CallToolRequest, in Key
 		return action[KeyIn](srv, "key")(ctx, req, in)
 	}
 	return action[KeyIn](srv, "keytype")(ctx, req, in)
+}
+
+// waitTool checks the wait mode here, as a batch step is checked, so a
+// call with neither or both modes never reaches the engine.
+func (srv *server) waitTool(ctx context.Context, req *mcp.CallToolRequest, in WaitIn) (*mcp.CallToolResult, any, error) {
+	params, err := toParams(in)
+	if err != nil {
+		return fail(err), nil, nil
+	}
+	if err := foldAliases("wait", params); err != nil {
+		return fail(fmt.Errorf("wait: %w", err)), nil, nil
+	}
+	if err := checkWait(params); err != nil {
+		return fail(fmt.Errorf("wait: %w", err)), nil, nil
+	}
+	raw, err := srv.call(ctx, "wait", params)
+	if err != nil {
+		return fail(err), nil, nil
+	}
+	return text(string(raw)), nil, nil
 }
 
 func (srv *server) dialogTool(ctx context.Context, req *mcp.CallToolRequest, in DialogIn) (*mcp.CallToolResult, any, error) {

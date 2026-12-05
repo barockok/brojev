@@ -14,6 +14,7 @@ import (
 
 	"github.com/barockok/brojev/internal/agent"
 	"github.com/barockok/brojev/internal/browser"
+	"github.com/barockok/brojev/internal/fetched"
 	"github.com/barockok/brojev/internal/jev"
 	"github.com/barockok/brojev/internal/llm"
 	"github.com/barockok/brojev/internal/page"
@@ -46,6 +47,8 @@ type Params struct {
 	Gone        bool     `json:"gone,omitempty"`
 	Accept      *bool    `json:"accept,omitempty"`
 	TimeoutMS   int      `json:"timeoutMs,omitempty"`
+	MS          *int     `json:"ms,omitempty"`   // wait: pause this long instead of waiting for text
+	Time        *int     `json:"time,omitempty"` // wait: alias of ms (agents write {"time":4000})
 	TargetID    string   `json:"targetId,omitempty"`
 	JS          string   `json:"js,omitempty"`
 	Snapshot    bool     `json:"snapshot,omitempty"` // attach a fresh snapshot to action results
@@ -78,7 +81,7 @@ var pageTools = map[string]bool{
 	"key": true, "keytype": true, "scroll": true, "drag": true, "upload": true, "dialog": true,
 	"screenshot": true, "eval": true, "wait": true, "back": true, "forward": true, "reload": true,
 	"tab_new": true, "tab_switch": true, "tab_close": true, "tabs": true, "downloads": true,
-	"emulate": true, "grant": true, "state_save": true, "state_load": true,
+	"emulate": true, "grant": true, "state_save": true, "state_load": true, "fetch": true,
 }
 
 // current returns the page sess is driving, giving it a tab if needed.
@@ -210,6 +213,23 @@ func (s *Server) pageTool(ctx context.Context, b *browser.Browser, sess *session
 		// nothing and answered {"value":null}, which reads like a result.
 		return nil, errors.New("eval: js is empty (pass the JavaScript expression to evaluate in js)")
 	}
+	if method == "wait" {
+		delay, err := waitDelay(&a)
+		if err != nil {
+			return nil, err
+		}
+		if delay > 0 {
+			// A pure delay needs no page, so it does not open a tab for a
+			// session that has none yet.
+			return sleep(ctx, delay)
+		}
+	}
+	if method == "fetch" {
+		// Checked before a tab is taken, so a bad URL opens nothing.
+		if err := fetched.CheckURL(a.URL); err != nil {
+			return nil, err
+		}
+	}
 	switch method { // tools that do not need a current page
 	case "tabs":
 		return s.tabs(ctx, b, sess)
@@ -328,6 +348,8 @@ func (s *Server) pageTool(ctx context.Context, b *browser.Browser, sess *session
 			return nil, err
 		}
 		return map[string]any{"ok": true, "ms": time.Since(start).Milliseconds()}, nil
+	case "fetch":
+		return p.Fetch(ctx, a.URL, page.FetchOptions{Dir: filepath.Join(Home(), "fetched"), MaxBytes: fetched.MaxBytes()})
 	case "emulate":
 		var e page.Emulation
 		if a.Device != "" {
@@ -489,6 +511,52 @@ func (s *Server) reply(ctx context.Context, b *browser.Browser, sess *session, p
 		}
 	}
 	return out, nil
+}
+
+// MaxWaitMS caps a wait delay. A pause of minutes is almost always a
+// mistake (seconds taken for milliseconds), and the MCP call itself times
+// out after 6 minutes.
+const MaxWaitMS = 300000
+
+// waitDelay checks a wait request and returns its delay, or 0 when it waits
+// for text. Field report: {"time":4000} used to be ignored and the wait
+// returned at once, so the agent went on before the page was ready. Now
+// exactly one mode must be given: text (with gone and timeoutMs) or ms,
+// with time accepted as an alias of ms.
+func waitDelay(a *Params) (time.Duration, error) {
+	if a.MS != nil && a.Time != nil {
+		return 0, errors.New(`wait: give the delay in one argument, not both "ms" and "time"`)
+	}
+	if a.MS == nil {
+		a.MS, a.Time = a.Time, nil
+	}
+	switch {
+	case a.MS == nil && a.Text == "":
+		return 0, errors.New("wait: give text (wait for text) or ms (pause that many milliseconds)")
+	case a.MS != nil && a.Text != "":
+		return 0, errors.New("wait: give text or ms, not both")
+	case a.MS == nil:
+		return 0, nil
+	case a.Gone || a.TimeoutMS != 0:
+		return 0, errors.New("wait: gone and timeoutMs only apply to text; ms is a plain pause")
+	case *a.MS < 1 || *a.MS > MaxWaitMS:
+		return 0, fmt.Errorf("wait: ms must be between 1 and %d, not %d", MaxWaitMS, *a.MS)
+	}
+	return time.Duration(*a.MS) * time.Millisecond, nil
+}
+
+// sleep pauses for d, or until ctx ends (the caller gave up), and reports
+// the time actually slept.
+func sleep(ctx context.Context, d time.Duration) (any, error) {
+	start := time.Now()
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return map[string]any{"ok": true, "ms": time.Since(start).Milliseconds()}, nil
+	case <-ctx.Done():
+		return nil, fmt.Errorf("wait: interrupted after %d ms: %w", time.Since(start).Milliseconds(), ctx.Err())
+	}
 }
 
 // withCaptcha adds the Turnstile and reCAPTCHA statuses to a reply only

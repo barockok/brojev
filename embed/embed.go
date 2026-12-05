@@ -57,7 +57,23 @@
 // windows survive a restart of the embedding program. Engine log lines go
 // to the standard library logger; Chrome's own output to Home/chrome.log.
 //
-// # Profiles and headless
+// # Files the engine writes
+//
+// Under Home: downloads/ (browser downloads under their real names),
+// shots/ (screenshots), and fetched/ (the fetch tool). fetch downloads a URL
+// with the current page's cookies, referrer and origin and saves the body
+// as Home/fetched/<random id>.<ext> (dir 0700, file 0600); its result is
+//
+//	{"path":"<Home>/fetched/1f0c...e2.pdf","size":3146505,"sha256":"<hex>","mime":"application/pdf","status":200,"url":"<url>","via":"network"}
+//
+// via is "network" when Chrome loaded it for the frame
+// (Network.loadNetworkResource) and "page" when the page's own fetch() did
+// (the fallback when Chrome refuses). An HTTP error is a result with its
+// status, not an error. Bodies over 500 MB fail and leave no file; set
+// BROJEV_FETCH_MAX_BYTES (in Config.Env, or the process environment) for
+// another limit. Nothing cleans these dirs up: the embedder owns them.
+//
+// // # Profiles and headless
 //
 // Home/config.json lists the profiles (the same file `brojev profile`
 // writes). Config.Headless is the engine-wide default; a profile's own
@@ -99,7 +115,8 @@ import (
 // process environment.
 type Config struct {
 	// Home is the engine's state dir: config.json (profiles), the built-in
-	// "default" profile dir, downloads, screenshots, saved state, chrome.log.
+	// "default" profile dir, downloads, screenshots, files saved by the
+	// fetch tool (Home/fetched), saved state, chrome.log.
 	// Required; made absolute and created if missing.
 	Home string
 	// Headless launches Chrome without a window. It is the default for every
