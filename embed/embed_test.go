@@ -137,3 +137,47 @@ func TestEngineWithoutChrome(t *testing.T) {
 		t.Fatalf("profile list: %s %v", raw, err)
 	}
 }
+
+// TestProfileHeadlessFromConfig: config.json in Home sets headless per
+// profile over Config.Headless, as in the package doc example.
+func TestProfileHeadlessFromConfig(t *testing.T) {
+	isolate(t)
+	home := t.TempDir()
+	cfg := `{
+  "active": "default",
+  "profiles": {
+    "default": {"headless": false},
+    "ig-ai":   {"dir": "` + filepath.Join(home, "profiles", "ig-ai") + `", "headless": true},
+    "zidni":   {"dir": "` + filepath.Join(home, "chrome-zidni") + `", "attach": true, "headless": true},
+    "work":    {"dir": "` + filepath.Join(home, "profiles", "work") + `"}
+  }
+}`
+	if err := os.WriteFile(filepath.Join(home, "config.json"), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e := start(t, Config{Home: home, Headless: true})
+	raw, err := e.Do(context.Background(), "", "profile", json.RawMessage(`{"action":"list"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var list []struct {
+		Name           string `json:"name"`
+		LaunchHeadless *bool  `json:"launchHeadless"`
+	}
+	if err := json.Unmarshal(raw, &list); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, p := range list {
+		got[p.Name] = "attach"
+		if p.LaunchHeadless != nil {
+			got[p.Name] = map[bool]string{true: "headless", false: "headed"}[*p.LaunchHeadless]
+		}
+	}
+	want := map[string]string{"default": "headed", "ig-ai": "headless", "zidni": "attach", "work": "headless", "chrome": "attach"}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("%s: %s, want %s (all: %v)", k, got[k], v, got)
+		}
+	}
+}

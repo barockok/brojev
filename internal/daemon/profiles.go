@@ -17,8 +17,9 @@ type ProfileParams struct {
 	Dir           string `json:"dir,omitempty"`
 	ChromeProfile string `json:"chromeProfile,omitempty"`
 	Attach        bool   `json:"attach,omitempty"`
-	Quit          bool   `json:"quit,omitempty"`  // on use: also close the previous default profile's Chrome
-	Force         bool   `json:"force,omitempty"` // on use with quit: close it even while other sessions work there
+	Headless      *bool  `json:"headless,omitempty"` // on add: override the engine-wide headless default; absent keeps it
+	Quit          bool   `json:"quit,omitempty"`     // on use: also close the previous default profile's Chrome
+	Force         bool   `json:"force,omitempty"`    // on use with quit: close it even while other sessions work there
 }
 
 type ProfileInfo struct {
@@ -27,6 +28,10 @@ type ProfileInfo struct {
 	Connected bool `json:"connected,omitempty"`
 	Sessions  int  `json:"sessions,omitempty"` // named sessions working on it
 	Exists    bool `json:"exists"`
+	// LaunchHeadless is whether brojev launches this profile's Chrome
+	// headless (its own setting, else the engine default). Absent for attach
+	// mode, which joins a running Chrome.
+	LaunchHeadless *bool `json:"launchHeadless,omitempty"`
 }
 
 func (s *Server) profileTool(ctx context.Context, req Request) (any, error) {
@@ -74,14 +79,21 @@ func (s *Server) profileTool(ctx context.Context, req Request) (any, error) {
 		}
 		return map[string]any{"dir": dir, "chromeProfiles": subs}, nil
 	case "add":
-		p, err := cfg.Add(home, profile.Profile{Name: a.Name, Dir: a.Dir, ChromeProfile: a.ChromeProfile, Attach: a.Attach})
+		p, err := cfg.Add(home, profile.Profile{Name: a.Name, Dir: a.Dir, ChromeProfile: a.ChromeProfile, Attach: a.Attach, Headless: a.Headless})
 		if err != nil {
 			return nil, err
 		}
 		if err := cfg.Save(home); err != nil {
 			return nil, err
 		}
-		return map[string]any{"added": p, "note": "use it by passing profile=" + p.Name + " on a call, or make it the default with: profile use " + p.Name}, nil
+		note := "use it by passing profile=" + p.Name + " on a call, or make it the default with: profile use " + p.Name
+		switch {
+		case a.Headless != nil && p.Attach:
+			note += "; headless ignored: attach mode joins a Chrome that is already running"
+		case a.Headless != nil:
+			note += "; the headless setting applies the next time brojev launches this profile's Chrome (one already running keeps its mode)"
+		}
+		return map[string]any{"added": p, "note": note}, nil
 	case "remove":
 		if err := cfg.Remove(a.Name); err != nil {
 			return nil, err
@@ -169,7 +181,12 @@ func (s *Server) info(p, active profile.Profile) ProfileInfo {
 	}
 	s.mu.Unlock()
 	_, err := os.Stat(p.Dir)
-	return ProfileInfo{Profile: p, Active: p.Name == active.Name, Connected: connected, Sessions: n, Exists: err == nil}
+	info := ProfileInfo{Profile: p, Active: p.Name == active.Name, Connected: connected, Sessions: n, Exists: err == nil}
+	if !p.Attach && CDPURL() == "" {
+		h := p.HeadlessOr(s.Headless)
+		info.LaunchHeadless = &h
+	}
+	return info
 }
 
 // liveBrowsers lists the profiles with a live Chrome connection.

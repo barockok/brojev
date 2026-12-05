@@ -431,6 +431,7 @@ type ProfileIn struct {
 	Dir           string `json:"dir,omitempty" jsonschema:"add: Chrome user data dir (default ~/.brojev/profiles/<name>); chrome-profiles: dir to inspect"`
 	ChromeProfile string `json:"chromeProfile,omitempty" jsonschema:"add: person inside the data dir, e.g. Default or Profile 3 (list them with action=chrome-profiles)"`
 	Attach        bool   `json:"attach,omitempty" jsonschema:"add: connect via chrome://inspect remote debugging (needed for the real Chrome dir; avoids navigator.webdriver)"`
+	Headless      *bool  `json:"headless,omitempty" jsonschema:"add: launch this profile's Chrome headless (true) or with a window (false), overriding the engine default; omit to keep the default. Applies at the next launch of that Chrome; ignored in attach mode"`
 	Quit          bool   `json:"quit,omitempty" jsonschema:"use: also close the previous default profile's Chrome"`
 	Force         bool   `json:"force,omitempty" jsonschema:"use with quit: close that Chrome even though other sessions are working in it (they lose their tabs)"`
 }

@@ -1,6 +1,12 @@
 // Package profile manages named Chrome profiles brojev can drive, stored in
 // <home>/config.json. Built-ins: "default" (dedicated <home>/profile) and
 // "chrome" (the user's real Chrome data dir, attach mode).
+//
+// A profile may set "headless": true or false to override the engine-wide
+// default (brojev daemon --headless, BROJEV_HEADLESS, embed.Config.Headless)
+// for the Chrome brojev launches on it; absent means the engine default. An
+// attach-mode profile joins a Chrome that is already running, so its
+// headless setting is ignored.
 package profile
 
 import (
@@ -24,8 +30,32 @@ type Profile struct {
 	ChromeProfile string `json:"chromeProfile,omitempty"`
 	// Attach connects through chrome://inspect remote debugging instead of
 	// a debug-port launch. Required for Chrome's default data dir.
-	Attach  bool `json:"attach,omitempty"`
-	Builtin bool `json:"builtin,omitempty"`
+	Attach bool `json:"attach,omitempty"`
+	// Headless overrides the engine-wide headless default for the Chrome
+	// launched on this profile: nil (absent) uses the default. It applies
+	// when brojev launches that Chrome; one already running keeps its mode.
+	// Always nil on an attach-mode profile (see Effective).
+	Headless *bool `json:"headless,omitempty"`
+	Builtin  bool  `json:"builtin,omitempty"`
+}
+
+// HeadlessOr reports whether Chrome on p launches headless, given the
+// engine-wide default def: p.Headless when set, else def. Attach mode never
+// launches with a debug port, so it keeps def as before.
+func (p Profile) HeadlessOr(def bool) bool {
+	if p.Headless != nil && !p.Attach {
+		return *p.Headless
+	}
+	return def
+}
+
+// effective drops settings that do not apply: headless on an attach-mode
+// profile (it joins an already running Chrome).
+func (p Profile) effective() Profile {
+	if p.Attach {
+		p.Headless = nil
+	}
+	return p
 }
 
 type Config struct {
@@ -87,15 +117,17 @@ func (c *Config) Save(home string) error {
 }
 
 // All returns built-ins merged with user profiles (a user profile may
-// override a built-in's chromeProfile/attach but not its dir), sorted.
+// override a built-in's chromeProfile/attach/headless but not its dir: a
+// dir in such an entry is ignored), sorted.
 func (c *Config) All(home string) []Profile {
 	m := builtins(home)
 	for k, p := range c.Profiles {
-		if b, ok := m[k]; ok { // overrides of a built-in: sub-profile and attach only
+		if b, ok := m[k]; ok { // overrides of a built-in: sub-profile, attach and headless only
 			b.ChromeProfile = p.ChromeProfile
 			if k != "chrome" { // the real Chrome dir always needs attach
 				b.Attach = p.Attach
 			}
+			b.Headless = p.Headless
 			m[k] = b
 			continue
 		}
@@ -104,7 +136,7 @@ func (c *Config) All(home string) []Profile {
 	}
 	out := make([]Profile, 0, len(m))
 	for _, p := range m {
-		out = append(out, p)
+		out = append(out, p.effective())
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
@@ -140,7 +172,7 @@ func Active(home string) (Profile, error) {
 	if os.Getenv("BROJEV_ATTACH") == "1" {
 		p.Attach = true
 	}
-	return p, nil
+	return p.effective(), nil
 }
 
 // Resolve returns the profile a session asked for by name; an empty name is
@@ -168,11 +200,13 @@ func Resolve(home, name string) (Profile, error) {
 	if os.Getenv("BROJEV_ATTACH") == "1" {
 		p.Attach = true
 	}
-	return p, nil
+	return p.effective(), nil
 }
 
 // Add creates or updates a named profile. An empty dir means a new
-// dedicated data dir at <home>/profiles/<name>.
+// dedicated data dir at <home>/profiles/<name>. A headless setting on an
+// attach-mode profile is dropped (attach joins a running Chrome); the
+// returned profile shows what was stored.
 func (c *Config) Add(home string, p Profile) (Profile, error) {
 	if !nameRe.MatchString(p.Name) {
 		return Profile{}, fmt.Errorf("profile name %q: use lowercase letters, digits, - or _ (max 32)", p.Name)
@@ -181,7 +215,11 @@ func (c *Config) Add(home string, p Profile) (Profile, error) {
 		if p.Dir != "" && p.Dir != b.Dir {
 			return Profile{}, fmt.Errorf("%q is built in; its dir cannot change (add a new name instead)", p.Name)
 		}
-		c.Profiles[p.Name] = Profile{ChromeProfile: p.ChromeProfile, Attach: p.Attach}
+		o := Profile{ChromeProfile: p.ChromeProfile, Attach: p.Attach, Headless: p.Headless}
+		if p.Name == "chrome" {
+			o.Headless = nil // always attach mode
+		}
+		c.Profiles[p.Name] = o.effective()
 		got, _ := c.Get(home, p.Name)
 		return got, nil
 	}
@@ -202,6 +240,7 @@ func (c *Config) Add(home string, p Profile) (Profile, error) {
 		}
 	}
 	p.Builtin = false
+	p = p.effective()
 	stored := p
 	stored.Name = ""
 	c.Profiles[p.Name] = stored

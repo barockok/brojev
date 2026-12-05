@@ -126,3 +126,87 @@ func TestResolve(t *testing.T) {
 		t.Fatalf("resolve by name under BROJEV_PROFILE: %v", err)
 	}
 }
+
+func TestHeadlessConfig(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("BROJEV_PROFILE", "")
+	t.Setenv("BROJEV_ATTACH", "")
+	cfg := `{
+  "active": "default",
+  "profiles": {
+    "default": {"headless": false},
+    "ig-ai":   {"dir": "` + filepath.Join(home, "ig") + `", "headless": true},
+    "plain":   {"dir": "` + filepath.Join(home, "plain") + `"},
+    "zidni":   {"dir": "` + filepath.Join(home, "z") + `", "attach": true, "headless": true},
+    "chrome":  {"headless": true}
+  }
+}`
+	if err := os.WriteFile(filepath.Join(home, "config.json"), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		want *bool // stored setting after resolve
+		eff  [2]bool
+	}{
+		{"default", ptr(false), [2]bool{false, false}},
+		{"ig-ai", ptr(true), [2]bool{true, true}},
+		{"plain", nil, [2]bool{false, true}},
+		{"zidni", nil, [2]bool{false, true}}, // attach: ignored
+		{"chrome", nil, [2]bool{false, true}},
+	} {
+		p, err := Resolve(home, tc.name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (p.Headless == nil) != (tc.want == nil) || (p.Headless != nil && *p.Headless != *tc.want) {
+			t.Errorf("%s: headless = %v, want %v", tc.name, p.Headless, tc.want)
+		}
+		if got := [2]bool{p.HeadlessOr(false), p.HeadlessOr(true)}; got != tc.eff {
+			t.Errorf("%s: effective = %v, want %v", tc.name, got, tc.eff)
+		}
+	}
+	// The built-in default keeps its dir and gains the setting.
+	if p, _ := Active(home); p.Dir != filepath.Join(home, "profile") || !p.Builtin || p.Headless == nil || *p.Headless {
+		t.Fatalf("built-in default override: %+v", p)
+	}
+	// BROJEV_ATTACH forces attach, which drops headless.
+	t.Setenv("BROJEV_ATTACH", "1")
+	if p, _ := Resolve(home, "ig-ai"); p.Headless != nil {
+		t.Fatalf("attach via env kept headless: %+v", p)
+	}
+}
+
+func TestHeadlessAdd(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("BROJEV_PROFILE", "")
+	t.Setenv("BROJEV_ATTACH", "")
+	c, _ := Load(home)
+	if p, err := c.Add(home, Profile{Name: "bot", Headless: ptr(true)}); err != nil || p.Headless == nil || !*p.Headless {
+		t.Fatalf("add headless: %+v %v", p, err)
+	}
+	if p, err := c.Add(home, Profile{Name: "default", Headless: ptr(true)}); err != nil || p.Headless == nil || !*p.Headless || !p.Builtin {
+		t.Fatalf("add default headless: %+v %v", p, err)
+	}
+	if p, err := c.Add(home, Profile{Name: "att", Attach: true, Headless: ptr(true)}); err != nil || p.Headless != nil {
+		t.Fatalf("attach must drop headless: %+v %v", p, err)
+	}
+	if err := c.Save(home); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(filepath.Join(home, "config.json"))
+	s := string(b)
+	if strings.Count(s, `"headless": true`) != 2 {
+		t.Fatalf("stored config: %s", s)
+	}
+	// Absent stays absent: old configs round-trip unchanged.
+	c2, _ := Load(home)
+	c2.Add(home, Profile{Name: "old"})
+	c2.Save(home)
+	b, _ = os.ReadFile(filepath.Join(home, "config.json"))
+	if strings.Count(string(b), `"headless"`) != 2 {
+		t.Fatalf("absent headless written: %s", b)
+	}
+}
+
+func ptr(b bool) *bool { return &b }

@@ -96,7 +96,7 @@ func usage() {
   daemon [--headless] | doctor | status | stop | version
   run [--url U] [--value k=v]... [--file f]... [--expect text] [--json] <goal>
   bench [--out results.json] [--only name] [--repeat n] tasks.json
-  profile [list|current|chrome-profiles [name]|add <name> [--dir D] [--chrome-profile P] [--attach]|use <name> [--quit]|remove <name>]
+  profile [list|current|chrome-profiles [name]|add <name> [--dir D] [--chrome-profile P] [--attach] [--headless[=false]]|use <name> [--quit]|remove <name>]
   navigate <url> | back | forward | reload | snapshot | screenshot [full]
   click <ref> | hover <ref> | type <ref> <text> | select <ref> <value>... | key <combo> | keytype <text>
   scroll [ref] [dy] | drag <from> <to> | upload <ref> <file>... | dialog accept|dismiss [text]
@@ -440,6 +440,8 @@ func runProfile(args []string) error {
 	sub := fs.String("chrome-profile", "", `person inside the data dir, e.g. "Default" or "Profile 3" (see: brojev profile chrome-profiles)`)
 	attach := fs.Bool("attach", false, "connect via chrome://inspect remote debugging (no debug-port launch)")
 	quit := fs.Bool("quit", false, "use: also close the previous profile's Chrome")
+	var headless optBool
+	fs.Var(&headless, "headless", "add: launch this profile's Chrome headless (--headless) or with a window (--headless=false); omit for the engine default")
 	fs.Parse(args)
 	if name == "" && fs.NArg() > 0 {
 		name = fs.Arg(0)
@@ -450,6 +452,9 @@ func runProfile(args []string) error {
 		return err
 	}
 	params := map[string]any{"action": action, "name": name, "dir": *dir, "chromeProfile": *sub, "attach": *attach, "quit": *quit}
+	if headless.set {
+		params["headless"] = headless.v
+	}
 	var raw json.RawMessage
 	if err := daemon.Call(ctx, "profile", params, &raw); err != nil {
 		return err
@@ -465,6 +470,7 @@ func runProfile(args []string) error {
 			Active        bool   `json:"active"`
 			Connected     bool   `json:"connected"`
 			Exists        bool   `json:"exists"`
+			Headless      *bool  `json:"launchHeadless"`
 		}
 		if json.Unmarshal(raw, &ps) == nil {
 			for _, p := range ps {
@@ -478,6 +484,9 @@ func runProfile(args []string) error {
 				}
 				if p.Attach {
 					tags = append(tags, "attach")
+				}
+				if p.Headless != nil && *p.Headless {
+					tags = append(tags, "headless")
 				}
 				if p.Connected {
 					tags = append(tags, "connected")
@@ -522,6 +531,25 @@ func runProfile(args []string) error {
 	enc.SetIndent("", "  ")
 	return enc.Encode(raw)
 }
+
+// optBool is a boolean flag that also records whether it was given.
+type optBool struct{ set, v bool }
+
+func (o *optBool) String() string {
+	if o == nil || !o.set {
+		return ""
+	}
+	return strconv.FormatBool(o.v)
+}
+func (o *optBool) Set(s string) error {
+	v, err := strconv.ParseBool(s)
+	if err != nil {
+		return err
+	}
+	o.set, o.v = true, v
+	return nil
+}
+func (o *optBool) IsBoolFlag() bool { return true }
 
 type multiFlag []string
 
