@@ -444,8 +444,8 @@ type StateIn struct {
 
 func (srv *server) register(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{Name: "run", Description: "Fast path: complete one browser sub-task autonomously (Jev decides each step in ~200 ms). " +
-		"Returns status (done, blocked, needs_claude, budget, error), the steps taken, and the final page snapshot. " +
-		"Give a concrete goal and any values you already know. On needs_claude/blocked, continue with the primitive tools.",
+		"Returns status (done, blocked, stuck, needs_claude, budget, error), the steps taken, and the final page snapshot. " +
+		"Give a concrete goal and any values you already know. On needs_claude, blocked or stuck, continue with the primitive tools.",
 	}, srv.runTool)
 	mcp.AddTool(s, &mcp.Tool{Name: "batch", Description: "Run several primitive actions in one call when you already know the steps, e.g. fill a form and submit: " +
 		"[{tool:'type',args:{ref:'e3',text:'Zurich'}},{tool:'click',args:{ref:'e7'}},{tool:'wait',args:{text:'Results'}}]. " +

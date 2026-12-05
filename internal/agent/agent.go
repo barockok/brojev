@@ -52,6 +52,8 @@ type Step struct {
 
 type Outcome struct {
 	// Status: done, blocked (Jev chose BLOCKED or progress stalled),
+	// stuck (the same short cycle of actions repeated with the page coming
+	// back to the same states),
 	// needs_claude (low confidence / missing value / repeated failures),
 	// budget (step limit), error.
 	Status   string `json:"status"`
@@ -97,7 +99,15 @@ type hist struct {
 	Text        string `json:"text,omitempty"`
 	PageChanged bool   `json:"page_changed"`
 	Error       string `json:"error,omitempty"`
+	// fp is the page fingerprint of the snapshot taken after the action;
+	// seen is set once that snapshot exists. Used by repeating.
+	fp   uint64
+	seen bool
 }
+
+// repeatCycles is how many times the same short cycle of actions may run
+// with the page coming back to the same states before the loop stops.
+const repeatCycles = 3
 
 func (r *Runner) Run(ctx context.Context, t Task) (*Outcome, error) {
 	if strings.TrimSpace(t.Goal) == "" {
@@ -174,8 +184,12 @@ func (r *Runner) Run(ctx context.Context, t Task) (*Outcome, error) {
 		if n := len(history); n > 0 && history[n-1].Error == "" {
 			history[n-1].PageChanged = fp != lastFP
 			out.Steps[len(out.Steps)-1].PageChanged = history[n-1].PageChanged
+			history[n-1].fp, history[n-1].seen = fp, true
 			if stalled(history) {
 				return finish(p, "blocked", "no progress: the last 3 actions did not change the page")
+			}
+			if cycle, ok := repeating(history, repeatCycles); ok {
+				return finish(p, "stuck", fmt.Sprintf("repeating without progress: %s, %d times, and the page keeps returning to the same state", cycle, repeatCycles))
 			}
 		}
 		lastFP = fp
@@ -417,6 +431,43 @@ func stalled(h []hist) bool {
 		n++
 	}
 	return n >= 3
+}
+
+// repeating detects an agent going round in circles: the last executed
+// actions are one short cycle (1 to 3 actions) repeated cycles times, and
+// the page after each action is the same as one cycle earlier. stalled
+// misses this when every action changes the page but only back and forth,
+// e.g. toggling between two tool buttons with nothing drawn. A cycle whose
+// page moves on (a Next button paging through results) is progress, not
+// repetition. It returns the cycle as "A -> B".
+func repeating(h []hist, cycles int) (string, bool) {
+	var done []hist
+	for _, e := range h {
+		if e.Kind == "WAIT" || e.Error != "" || !e.seen {
+			continue
+		}
+		done = append(done, e)
+	}
+	key := func(e hist) string { return e.Kind + "\x00" + e.Action + "\x00" + e.Text }
+	for k := 1; k <= 3; k++ {
+		n := k * cycles
+		if len(done) < n {
+			break
+		}
+		w := done[len(done)-n:]
+		same := true
+		for j := k; j < n && same; j++ {
+			same = key(w[j]) == key(w[j-k]) && w[j].fp == w[j-k].fp
+		}
+		if same {
+			names := make([]string, k)
+			for i := range names {
+				names[i] = w[i].Action
+			}
+			return strings.Join(names, " -> "), true
+		}
+	}
+	return "", false
 }
 
 func newest(before, after []string) string {
