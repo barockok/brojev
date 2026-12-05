@@ -205,6 +205,11 @@ func (s *Server) pageTool(ctx context.Context, b *browser.Browser, sess *session
 			return nil, fmt.Errorf("%s: bad params: %w", method, err)
 		}
 	}
+	if method == "eval" && strings.TrimSpace(a.JS) == "" {
+		// Field report: an eval whose code went under another key ran
+		// nothing and answered {"value":null}, which reads like a result.
+		return nil, errors.New("eval: js is empty (pass the JavaScript expression to evaluate in js)")
+	}
 	switch method { // tools that do not need a current page
 	case "tabs":
 		return s.tabs(ctx, b, sess)
@@ -290,7 +295,7 @@ func (s *Server) pageTool(ctx context.Context, b *browser.Browser, sess *session
 		}
 		snap.Turnstile = ts
 		snap.Recaptcha = rc
-		return map[string]any{"text": snap.String(), "url": snap.URL, "title": snap.Title, "elements": len(snap.Elements), "turnstile": ts, "recaptcha": rc}, nil
+		return withCaptcha(map[string]any{"text": snap.String(), "url": snap.URL, "title": snap.Title, "elements": len(snap.Elements)}, ts, rc), nil
 	case "screenshot":
 		img, err := p.Screenshot(ctx, a.Full)
 		if err != nil {
@@ -312,7 +317,7 @@ func (s *Server) pageTool(ctx context.Context, b *browser.Browser, sess *session
 		}
 		ts := p.EnsureTurnstile(ctx)
 		rc := p.EnsureRecaptcha(ctx)
-		return map[string]any{"value": json.RawMessage(orNull(v)), "turnstile": ts, "recaptcha": rc}, nil
+		return withCaptcha(map[string]any{"value": json.RawMessage(orNull(v))}, ts, rc), nil
 	case "wait":
 		timeout := time.Duration(a.TimeoutMS) * time.Millisecond
 		if timeout <= 0 {
@@ -456,10 +461,10 @@ func (s *Server) pageTool(ctx context.Context, b *browser.Browser, sess *session
 // reply adds tabs opened by the action and, if asked, a fresh snapshot.
 func (s *Server) reply(ctx context.Context, b *browser.Browser, sess *session, p *page.Page, r *page.Result, before []*target.Info, a Params, ts *turnstile.Status, rc *recaptcha.Status) (*ActionReply, error) {
 	out := &ActionReply{Result: r}
-	if ts != nil && ts.Detected {
+	if ts.Present() {
 		out.Turnstile = ts
 	}
-	if rc.Line() != "" {
+	if rc.Present() {
 		out.Recaptcha = rc
 	}
 	if before != nil {
@@ -484,6 +489,18 @@ func (s *Server) reply(ctx context.Context, b *browser.Browser, sess *session, p
 		}
 	}
 	return out, nil
+}
+
+// withCaptcha adds the Turnstile and reCAPTCHA statuses to a reply only
+// when a widget was detected (in any state); absent ones are left out.
+func withCaptcha(m map[string]any, ts *turnstile.Status, rc *recaptcha.Status) map[string]any {
+	if ts.Present() {
+		m["turnstile"] = ts
+	}
+	if rc.Present() {
+		m["recaptcha"] = rc
+	}
+	return m
 }
 
 func orNull(v []byte) []byte {
