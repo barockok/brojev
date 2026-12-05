@@ -69,6 +69,9 @@ type Response struct {
 }
 
 type Server struct {
+	// Headless is the engine-wide default for the Chrome brojev launches; a
+	// profile's own "headless" in config.json overrides it (see
+	// profile.Profile.HeadlessOr).
 	Headless bool
 	// NoEnvFile stops run from reading $BROJEV_HOME/env. An embedding program
 	// (package embed) passes its keys explicitly, and a file in its home must
@@ -263,6 +266,10 @@ func (s *Server) linkForLocked(prof profile.Profile) (*link, error) {
 		return ln, nil
 	}
 	if ln.prof.ChromeProfile == prof.ChromeProfile && ln.prof.Attach == prof.Attach {
+		// The headless setting may have changed in config.json since the
+		// link was made: keep the latest, for the next launch. A Chrome
+		// already running on the dir keeps its mode.
+		ln.prof.Headless = prof.Headless
 		return ln, nil
 	}
 	if n := s.linkSessionsLocked(ln, ""); n > 0 {
@@ -312,7 +319,9 @@ func (s *Server) conn(ctx context.Context, ln *link) (*browser.Browser, error) {
 	// Launching can wait minutes (attach mode waits for the user's Allow
 	// click): do it without s.mu so other sessions' bookkeeping is not blocked.
 	attach := prof.Attach
-	ep, launched, err := chrome.Ensure(ctx, chrome.Options{Profile: prof.Dir, ProfileDirectory: prof.ChromeProfile, Headless: s.Headless, Log: chromeLog(), Attach: attach})
+	// The profile's headless setting is read here, at launch: an already
+	// running Chrome on the dir is reattached in whatever mode it runs.
+	ep, launched, err := chrome.Ensure(ctx, s.chromeOptions(prof))
 	if err != nil {
 		return nil, err
 	}
@@ -335,6 +344,12 @@ func (s *Server) conn(ctx context.Context, ln *link) (*browser.Browser, error) {
 	ln.b = b
 	s.mu.Unlock()
 	return b, nil
+}
+
+// chromeOptions are the launch options for the Chrome of prof: the
+// profile's own headless setting when it has one, else Server.Headless.
+func (s *Server) chromeOptions(prof profile.Profile) chrome.Options {
+	return chrome.Options{Profile: prof.Dir, ProfileDirectory: prof.ChromeProfile, Headless: prof.HeadlessOr(s.Headless), Log: chromeLog(), Attach: prof.Attach}
 }
 
 // connExternalLocked attaches to the Chrome at base, resolving its endpoint
