@@ -117,6 +117,7 @@ func (b *Browser) IsGuard(id target.ID) bool {
 type Tab struct {
 	ID      target.ID
 	Session *cdp.Session
+	unwatch func() // stops per-tab download events (see EnableDownloads); guarded by Browser.mu
 }
 
 func Connect(ctx context.Context, endpoint string) (*Browser, error) {
@@ -178,6 +179,7 @@ func (b *Browser) Attach(ctx context.Context, id target.ID) (*Tab, error) {
 	}
 	b.tabs[id] = t
 	b.mu.Unlock()
+	b.watchTab(ctx, t)
 	return t, nil
 }
 
@@ -234,6 +236,9 @@ func (b *Browser) open(ctx context.Context, url string, window bool) (*PageInfo,
 // Forget drops a tab's cached session (after it closed).
 func (b *Browser) Forget(id target.ID) {
 	b.mu.Lock()
+	if t := b.tabs[id]; t != nil {
+		t.unwatchLocked()
+	}
 	delete(b.tabs, id)
 	b.mu.Unlock()
 }
@@ -246,6 +251,9 @@ func (b *Browser) CloseTab(ctx context.Context, id target.ID) error {
 	_, err := cdproto.Call(ctx, b.conn.Browser(), target.CloseTarget, target.CloseTargetParams{TargetID: id})
 	b.tabMu.Unlock()
 	b.mu.Lock()
+	if t := b.tabs[id]; t != nil {
+		t.unwatchLocked()
+	}
 	delete(b.tabs, id)
 	b.mu.Unlock()
 	return err

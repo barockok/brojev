@@ -64,12 +64,16 @@
 // with the current page's cookies, referrer and origin and saves the body
 // as Home/fetched/<random id>.<ext> (dir 0700, file 0600); its result is
 //
-//	{"path":"<Home>/fetched/1f0c...e2.pdf","size":3146505,"sha256":"<hex>","mime":"application/pdf","status":200,"url":"<url>","via":"network"}
+//	{"path":"<Home>/fetched/1f0c...e2.pdf","size":3146505,"sha256":"<hex>","mime":"application/pdf","status":200,"url":"<url>","via":"network","credentials":"include"}
 //
 // via is "network" when Chrome loaded it for the frame
 // (Network.loadNetworkResource) and "page" when the page's own fetch() did
-// (the fallback when Chrome refuses). An HTTP error is a result with its
-// status, not an error. Bodies over 500 MB fail and leave no file; set
+// (the fallback when Chrome refuses or blocks it). credentials is "include"
+// when the page's cookies were sent, and "omit" or "same-origin" when a
+// cross-site server (a CDN answering "Access-Control-Allow-Origin: *" or
+// with Cross-Origin-Resource-Policy) only allowed the request without
+// them. When every attempt fails the error names each one and its reason.
+// An HTTP error is a result with its status, not an error. Bodies over 500 MB fail and leave no file; set
 // BROJEV_FETCH_MAX_BYTES (in Config.Env, or the process environment) for
 // another limit. Nothing cleans these dirs up: the embedder owns them.
 //

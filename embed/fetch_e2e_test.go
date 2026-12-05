@@ -71,16 +71,16 @@ func TestEmbedFetch(t *testing.T) {
 	}
 
 	var r struct {
-		Path, SHA256, MIME, URL, Via string
-		Size                         int64
-		Status                       int
+		Path, SHA256, MIME, URL, Via, Credentials string
+		Size                                      int64
+		Status                                    int
 	}
 	raw, err := do("fetch", map[string]any{"url": site.URL + "/report"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	json.Unmarshal(raw, &r)
-	if r.Status != 200 || r.Size != int64(len(body)) || r.SHA256 != hex.EncodeToString(sum[:]) || r.MIME != "application/pdf" || r.Via != "network" || r.URL != site.URL+"/report" {
+	if r.Status != 200 || r.Size != int64(len(body)) || r.SHA256 != hex.EncodeToString(sum[:]) || r.MIME != "application/pdf" || r.Via != "network" || r.Credentials != "include" || r.URL != site.URL+"/report" {
 		t.Fatalf("fetch: %s", raw)
 	}
 	if filepath.Dir(r.Path) != filepath.Join(home, "fetched") || filepath.Ext(r.Path) != ".pdf" {
@@ -89,7 +89,7 @@ func TestEmbedFetch(t *testing.T) {
 	if got, _ := os.ReadFile(r.Path); len(got) != len(body) {
 		t.Fatalf("file has %d bytes", len(got))
 	}
-	for _, k := range []string{"path", "size", "sha256", "mime", "status", "url", "via"} {
+	for _, k := range []string{"path", "size", "sha256", "mime", "status", "url", "via", "credentials"} {
 		if !strings.Contains(string(raw), `"`+k+`":`) {
 			t.Fatalf("result lacks %s: %s", k, raw)
 		}

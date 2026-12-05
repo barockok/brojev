@@ -37,6 +37,10 @@ type FetchResult struct {
 	Status int    `json:"status"` // HTTP status; a 404 is a result, not an error (via network its body may be empty)
 	URL    string `json:"url"`    // the URL asked for
 	Via    string `json:"via"`    // "network" or "page", see Fetch
+	// Credentials is the cookie mode of the attempt that worked: "include"
+	// (the page's cookies, as for a same-origin URL), "omit" or
+	// "same-origin" (no cookies for another site). See Fetch.
+	Credentials string `json:"credentials"`
 }
 
 // chunk is the most one IO.read or one in-page read returns. A
@@ -48,41 +52,92 @@ const chunk = 1 << 20
 // origin apply. The body goes straight to a file, never through eval, whose
 // output an agent sees truncated (a batch step keeps 2000 characters).
 //
-// It first asks the browser with Network.loadNetworkResource for the main
-// frame (via "network"): the request is made by the frame's own loader, it
-// is not subject to the page's CORS or CSP, and page scripts cannot see or
-// tamper with it. Chrome refuses that command in some cases (for instance
-// for some frames and schemes, or with an error instead of a status), so
-// when it fails without an HTTP status the page itself runs
-// fetch(url, {credentials:"include"}) and streams the body back (via
-// "page"). That path is subject to CORS like any page script.
+// It tries these in order and keeps the first that gets an HTTP answer:
+//
+//  1. Network.loadNetworkResource for the main frame with cookies (via
+//     "network", credentials "include"): the frame's own loader makes the
+//     request, it is not subject to the page's CORS or CSP, and page
+//     scripts cannot see or tamper with it.
+//  2. The same without cookies ("omit"), only when Chrome blocked the first
+//     (a net::ERR_BLOCKED_* or CORS error): a response header such as
+//     Cross-Origin-Resource-Policy may refuse a credentialed load.
+//  3. fetch(url, {credentials: "include"}) in the page (via "page"), when
+//     Chrome refused or blocked the network path. This is subject to CORS.
+//  4. fetch(url, {credentials: "same-origin"}) in the page, when the third
+//     failed with a TypeError (a CORS or network failure). CDNs such as
+//     Instagram's *.fbcdn.net answer "Access-Control-Allow-Origin: *",
+//     which a request with credentials may not use, and their signed URLs
+//     need no cookies, so only the request without cross-site cookies
+//     works.
+//
+// A same-origin URL normally succeeds at step 1, as before. When every
+// step fails the error lists each step and why, on one line.
 func (p *Page) Fetch(ctx context.Context, url string, o FetchOptions) (*FetchResult, error) {
 	if err := fetched.CheckURL(url); err != nil {
 		return nil, err
 	}
-	r, err := p.fetchNetwork(ctx, url, o)
-	if errors.Is(err, errNetworkRefused) {
-		r, perr := p.fetchPage(ctx, url, o)
-		if perr != nil {
-			// Report both: the first says why Chrome would not load it,
-			// the second is often CORS, which only the page path has.
-			return nil, fmt.Errorf("fetch: %v; the in-page fetch failed too: %w", err, perr)
+	var tried []string
+	fail := func(step string, err error) { tried = append(tried, step+": "+oneLine(err.Error())) }
+
+	r, err := p.fetchNetwork(ctx, url, true, o)
+	if !errors.Is(err, errNetworkRefused) {
+		return r, err // a result, or a failure no other step would avoid (a cap, a dead connection)
+	}
+	fail("network/include", err)
+	if blocked(err) {
+		r, err = p.fetchNetwork(ctx, url, false, o)
+		if !errors.Is(err, errNetworkRefused) {
+			return r, err
 		}
+		fail("network/omit", err)
+	}
+	r, err = p.fetchPage(ctx, url, "include", o)
+	if err == nil {
 		return r, nil
 	}
-	return r, err
+	if !isTypeError(err) {
+		// Not CORS: a cap, a navigated page or a dead connection. Say why
+		// the network path was refused too.
+		return nil, fmt.Errorf("fetch: %s; page/include: %w", strings.Join(tried, "; "), err)
+	}
+	fail("page/include", err)
+	r, err = p.fetchPage(ctx, url, "same-origin", o)
+	if err == nil {
+		return r, nil
+	}
+	if !isTypeError(err) {
+		return nil, fmt.Errorf("fetch: %s; page/same-origin: %w", strings.Join(tried, "; "), err)
+	}
+	fail("page/same-origin", err)
+	return nil, fmt.Errorf("fetch %s: every attempt failed: %s", url, strings.Join(tried, "; "))
 }
+
+// blocked says whether Chrome refused the network load because of the
+// response (CORP, ORB, COEP) or CORS, which a load without credentials may
+// pass; a connection or DNS error would fail again the same way.
+func blocked(err error) bool {
+	s := err.Error()
+	return strings.Contains(s, "ERR_BLOCKED") || strings.Contains(s, "CORS")
+}
+
+// isTypeError says whether an in-page fetch rejected with a TypeError,
+// which is how fetch reports CORS and network failures.
+func isTypeError(err error) bool {
+	return strings.Contains(err.Error(), "TypeError")
+}
+
+func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 var errNetworkRefused = errors.New("loadNetworkResource refused")
 
-func (p *Page) fetchNetwork(ctx context.Context, url string, o FetchOptions) (*FetchResult, error) {
+func (p *Page) fetchNetwork(ctx context.Context, url string, creds bool, o FetchOptions) (*FetchResult, error) {
 	fs, err := p.frames(ctx)
 	if err != nil {
 		return nil, err
 	}
 	res, err := cdproto.Call(ctx, p.S, network.LoadNetworkResource, network.LoadNetworkResourceParams{
 		FrameID: fs[0].ID, URL: url,
-		Options: &network.LoadNetworkResourceOptions{DisableCache: false, IncludeCredentials: true},
+		Options: &network.LoadNetworkResourceOptions{DisableCache: false, IncludeCredentials: creds},
 	})
 	if err != nil {
 		// A protocol error is Chrome refusing the command; a dead
@@ -104,7 +159,10 @@ func (p *Page) fetchNetwork(ctx context.Context, url string, o FetchOptions) (*F
 		}
 		return nil, fmt.Errorf("%w: %s", errNetworkRefused, why)
 	}
-	out := &FetchResult{URL: url, Via: "network", Status: int(rs.HTTPStatusCode)}
+	out := &FetchResult{URL: url, Via: "network", Credentials: "omit", Status: int(rs.HTTPStatusCode)}
+	if creds {
+		out.Credentials = "include"
+	}
 	length := int64(-1)
 	for k, v := range rs.Headers {
 		s, _ := v.(string)
@@ -158,16 +216,16 @@ func (p *Page) fetchNetwork(ctx context.Context, url string, o FetchOptions) (*F
 	return finish(f, out)
 }
 
-// pageFetchJS starts fetch(url) in the page's brojev world and parks the
+// pageFetchJS starts fetch(url, {credentials}) in the page's brojev world and parks the
 // body reader in a global map under id, for pageReadJS to drain. The
 // isolated world shares the page's origin and cookies but not its globals,
 // so a page that replaced window.fetch cannot see or change the request.
-const pageFetchJS = `(async (url, id) => {
+const pageFetchJS = `(async (url, id, credentials) => {
   const m = globalThis.__brojevFetch || (globalThis.__brojevFetch = new Map());
-  const r = await fetch(url, {credentials: "include"});
+  const r = await fetch(url, {credentials});
   m.set(id, {reader: r.body ? r.body.getReader() : null, buf: null, off: 0});
   return {status: r.status, mime: r.headers.get("content-type") || "", length: r.headers.get("content-length") || ""};
-})(%s, %s)`
+})(%s, %s, %s)`
 
 // pageReadJS returns up to max bytes of the body as base64, and eof once
 // the body is done.
@@ -200,7 +258,9 @@ const pageDoneJS = `(() => {
   return true;
 })()`
 
-func (p *Page) fetchPage(ctx context.Context, url string, o FetchOptions) (*FetchResult, error) {
+// fetchPage fetches url from the page with the given credentials mode
+// ("include", "same-origin" or "omit").
+func (p *Page) fetchPage(ctx context.Context, url, creds string, o FetchOptions) (*FetchResult, error) {
 	if err := fetched.CheckURL(url); err != nil {
 		return nil, err
 	}
@@ -235,7 +295,7 @@ func (p *Page) fetchPage(ctx context.Context, url string, o FetchOptions) (*Fetc
 		MIME   string `json:"mime"`
 		Length string `json:"length"`
 	}
-	if err := call(ctx, fmt.Sprintf(pageFetchJS, jsString(url), id), &head); err != nil {
+	if err := call(ctx, fmt.Sprintf(pageFetchJS, jsString(url), id, jsString(creds)), &head); err != nil {
 		return nil, err
 	}
 	defer func() {
@@ -245,7 +305,7 @@ func (p *Page) fetchPage(ctx context.Context, url string, o FetchOptions) (*Fetc
 		var ok bool
 		_ = call(cctx, fmt.Sprintf(pageDoneJS, id, id), &ok)
 	}()
-	out := &FetchResult{URL: url, Via: "page", Status: head.Status, MIME: mediaType(head.MIME)}
+	out := &FetchResult{URL: url, Via: "page", Credentials: creds, Status: head.Status, MIME: mediaType(head.MIME)}
 	f, err := fetched.Create(o.Dir, o.MaxBytes)
 	if err != nil {
 		return nil, err
