@@ -510,6 +510,10 @@ func (p *Page) ScrollXY(ctx context.Context, x, y, dx, dy float64) (*Result, err
 		mods := p.keyboard().Modifiers()
 		p.cursorMove(ctx, x, y)
 		p.cursorScrollHint(ctx, dx, dy)
+		// A slow scroll (software rendering can take seconds to settle)
+		// outlasts the hint's own short life: show it again as the scroll
+		// ends, so it lingers briefly after the movement it describes.
+		defer p.cursorScrollHint(ctx, dx, dy)
 		// Move the pointer over the target first, as a real wheel would be.
 		if err := p.S.Call(ctx, "Input.dispatchMouseEvent", map[string]any{
 			"type": "mouseMoved", "x": x, "y": y, "modifiers": mods,

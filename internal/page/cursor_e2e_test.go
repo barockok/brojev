@@ -231,9 +231,17 @@ func TestCursorHiddenInScreenshots(t *testing.T) {
 	}
 	// Wake it (it fades after 3 s idle, and a slow machine can take that long
 	// over the captures above) and check it paints again.
+	// The host fades in (0.4 s) and needs a rendered frame, so poll with a
+	// deadline instead of sampling once.
 	cursorOn(p, ctx, 0)
 	p.cursorMove(ctx, 600, 500)
-	if n := countDark(t, rawShot(t, p, ctx)); n < 40 {
+	n := 0
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		if n = countDark(t, rawShot(t, p, ctx)); n >= 40 {
+			break
+		}
+	}
+	if n < 40 {
 		t.Fatalf("overlay not drawn after capture: %d dark pixels", n)
 	}
 }
@@ -420,6 +428,7 @@ func TestCursorHoverDragScroll(t *testing.T) {
 	text(t, p, ctx, "dropped item")
 
 	need[*Result](t)(p.ScrollXY(ctx, 400, 300, 0, 300))
+	// The hint is shown again when the scroll ends, however long it took.
 	if st, _ = p.CursorState(ctx); !st.Hint || math.Hypot(st.X-400, st.Y-300) > 1 {
 		t.Fatalf("scroll: %+v", st)
 	}
