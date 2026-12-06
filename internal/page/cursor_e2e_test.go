@@ -58,7 +58,10 @@ func center(t *testing.T, p *Page, ctx context.Context, sel string) (float64, fl
 }
 
 // hostCount is how many overlay hosts the PAGE can see in the DOM.
-const hostCount = `document.querySelectorAll('[data-brojev-cursor]').length`
+// The host has no marker, so the page-side helpers recognise it by its fixed
+// style fingerprint (what a page would have to guess at).
+const hostEl = `[...document.documentElement.children].filter(e => e.style.zIndex === '2147483647' && e.style.pointerEvents === 'none')`
+const hostCount = hostEl + `.length`
 
 func TestCursorClick(t *testing.T) {
 	p, ctx := open(t, "/cursor")
@@ -75,7 +78,7 @@ func TestCursorClick(t *testing.T) {
 	if n := mainJSON[int](t, p, ctx, hostCount); n != 1 {
 		t.Fatalf("hosts = %d, want 1", n)
 	}
-	if sr := mainJSON[bool](t, p, ctx, `document.querySelector('[data-brojev-cursor]').shadowRoot === null`); !sr {
+	if sr := mainJSON[bool](t, p, ctx, `(`+hostEl+`)[0].shadowRoot === null`); !sr {
 		t.Fatal("shadow root is open")
 	}
 	st, err := p.CursorState(ctx)
@@ -86,8 +89,15 @@ func TestCursorClick(t *testing.T) {
 	if math.Hypot(st.X-cx, st.Y-cy) > 1 || !st.Has {
 		t.Fatalf("pointer at %v,%v, want the click point %v,%v", st.X, st.Y, cx, cy)
 	}
+	// No stable marker: the host carries nothing but its inline style.
+	if a := mainJSON[string](t, p, ctx, `(`+hostEl+`)[0].getAttributeNames().join(',') + '|' + (`+hostEl+`)[0].id + '|' + (`+hostEl+`)[0].className + '|' + (`+hostEl+`)[0].localName`); a != "style|||div" {
+		t.Fatalf("host attributes/id/class/tag = %q, want only an inline style on a plain div", a)
+	}
+	if n := mainJSON[int](t, p, ctx, `document.querySelectorAll('[data-brojev-cursor], [id*=brojev], [class*=brojev]').length`); n != 0 {
+		t.Fatalf("%d elements carry a brojev marker", n)
+	}
 	// Never in the way: no layout box, no hit testing.
-	got := mainJSON[map[string]string](t, p, ctx, `(() => { const h = document.querySelector('[data-brojev-cursor]'), cs = getComputedStyle(h);
+	got := mainJSON[map[string]string](t, p, ctx, `(() => { const h = (`+hostEl+`)[0], cs = getComputedStyle(h);
 		const hit = document.elementFromPoint(`+jsNum(cx)+`, `+jsNum(cy)+`);
 		return {pos: cs.position, pe: cs.pointerEvents, z: cs.zIndex, w: cs.width, h: cs.height, hit: hit.id, parent: h.parentNode.localName}; })()`)
 	if got["pos"] != "fixed" || got["pe"] != "none" || got["z"] != "2147483647" || got["w"] != "0px" || got["h"] != "0px" || got["parent"] != "html" {
@@ -247,6 +257,9 @@ func TestCursorNotInSnapshot(t *testing.T) {
 		t.Fatalf("display while hidden = %q", d)
 	}
 	after := snap(t, p, ctx)
+	if st, _ := p.CursorState(ctx); st.Display != "block" {
+		t.Fatalf("snapshot left the overlay hidden (display %q)", st.Display)
+	}
 	if after.String() != base {
 		t.Fatalf("snapshot differs with the overlay on:\n%s\n---\n%s", base, after)
 	}
@@ -432,7 +445,7 @@ func TestCursorNeverFailsAction(t *testing.T) {
 	p, ctx := open(t, "/cursor")
 	cursorOn(p, ctx, 0)
 	need[*Result](t)(p.ClickXY(ctx, 50, 50, ClickOptions{}))
-	if _, err := p.Eval(ctx, `document.querySelector('[data-brojev-cursor]').remove()`); err != nil {
+	if _, err := p.Eval(ctx, `(`+hostEl+`)[0].remove()`); err != nil {
 		t.Fatal(err)
 	}
 	s := snap(t, p, ctx)

@@ -79,7 +79,8 @@ func (p *Page) Snapshot(ctx context.Context, o SnapshotOptions) (*Snapshot, erro
 	if d := p.OpenDialog(); d != nil {
 		return &Snapshot{Dialog: d}, nil
 	}
-	defer p.hideCursor(ctx)() // belt and braces: it is also out of flow and unreadable
+	// The overlay is not hidden here: it is a closed shadow root, so it can
+	// never reach elements or text (unlike a screenshot, which sees pixels).
 	fs, err := p.frames(ctx)
 	if err != nil {
 		return nil, err

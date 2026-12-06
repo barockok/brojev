@@ -253,8 +253,8 @@ func (p *Page) cursorScrollHint(ctx context.Context, dx, dy float64) {
 	_ = p.cursorEval(ctx, fmt.Sprintf("__bjCursor.hint(%q)", dir), nil)
 }
 
-// hideCursor hides the overlay for a read of pixels or of the page (a
-// screenshot, a snapshot) and returns the call that brings it back. The hide
+// hideCursor hides the overlay for a read of pixels (a
+// screenshot) and returns the call that brings it back. The hide
 // waits for a rendered frame, so the capture that follows never contains
 // the overlay.
 func (p *Page) hideCursor(ctx context.Context) (restore func()) {

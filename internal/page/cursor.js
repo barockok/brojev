@@ -20,7 +20,6 @@
   // viewport coordinates, which already include iframe offsets.
   try { if (window.top !== window) return; } catch (e) { return; }
 
-  const ATTR = "data-brojev-cursor";
   const IDLE_MS = 3000;
   const S = {
     host: null, root: null, ptr: null, ripples: null, hl: null, badge: null, hint: null,
@@ -42,9 +41,10 @@
     const de = document.documentElement;
     if (!de) return false;
     if (S.host && S.host.isConnected && S.host.parentNode === de) return true;
-    for (const old of document.querySelectorAll("[" + ATTR + "]")) old.remove();
+    // No marker attribute or id on the host: the page must find nothing
+    // stable to key on. This world's own state is the only handle.
+    if (S.host) S.host.remove();
     const host = document.createElement("div");
-    host.setAttribute(ATTR, "");
     imp(host, {
       all: "initial", position: "fixed", top: "0", left: "0", width: "0", height: "0",
       overflow: "visible", "pointer-events": "none", "z-index": "2147483647",
@@ -261,7 +261,7 @@
     // state is for tests and diagnostics only.
     state: safe(() => ({
       x: S.x, y: S.y, has: S.has,
-      hosts: document.querySelectorAll("[" + ATTR + "]").length,
+      hosts: S.host && S.host.isConnected ? 1 : 0,
       display: S.host ? S.host.style.display : "",
       opacity: S.host ? S.host.style.opacity : "",
       typing: !!S.badge && S.badge.style.display !== "none",
@@ -277,7 +277,7 @@
     // remove takes everything out of the page.
     remove: safe(() => {
       clearTimeout(S.idle); clearTimeout(S.typeOff); clearTimeout(S.hintOff);
-      for (const old of document.querySelectorAll("[" + ATTR + "]")) old.remove();
+      if (S.host) S.host.remove();
       S.host = null; S.root = null; S.has = false; S.hidden = 0;
       return true;
     }),
