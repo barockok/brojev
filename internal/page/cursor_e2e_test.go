@@ -199,12 +199,24 @@ func rawShot(t *testing.T, p *Page, ctx context.Context) []byte {
 func TestCursorHiddenInScreenshots(t *testing.T) {
 	p, _ := open(t, "/cursor")
 	// Software-rendered CI Chrome takes seconds per capture, and this test
-	// takes eight: it gets a budget of its own, not open()'s 60 s.
+	// takes several: it gets a budget of its own, not open()'s 60 s.
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
-	cursorOn(p, ctx, 1500*time.Millisecond)
+	cursorOn(p, ctx, 2500*time.Millisecond)
 	if n := countDark(t, need[[]byte](t)(p.Screenshot(ctx, false))); n != 0 {
 		t.Fatalf("%d dark pixels on a plain page", n)
+	}
+	// visible polls raw (overlay-visible) captures until the pointer shows:
+	// a capture needs a rendered frame, which can lag on a loaded machine.
+	visible := func(what string) {
+		t.Helper()
+		n := 0
+		for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+			if n = countDark(t, rawShot(t, p, ctx)); n >= 40 {
+				return
+			}
+		}
+		t.Fatalf("%s: only %d dark pixels in a capture that does not hide the overlay", what, n)
 	}
 	// A long trip: the pointer is mid-flight while we capture.
 	s := snap(t, p, ctx)
@@ -212,44 +224,32 @@ func TestCursorHiddenInScreenshots(t *testing.T) {
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() { defer wg.Done(); p.Click(ctx, ref, ClickOptions{}) }()
-	time.Sleep(500 * time.Millisecond)
+	time.Sleep(300 * time.Millisecond)
 
-	if n := countDark(t, rawShot(t, p, ctx)); n < 40 {
-		t.Fatalf("control: only %d dark pixels in a capture that does not hide the overlay; the pointer is not drawn", n)
-	}
+	visible("control")
 	if n := countDark(t, need[[]byte](t)(p.Screenshot(ctx, false))); n != 0 {
 		t.Fatalf("overlay visible in an agent screenshot: %d dark pixels", n)
-	}
-	if n := countDark(t, need[[]byte](t)(p.Screenshot(ctx, true))); n != 0 {
-		t.Fatalf("overlay visible in a full-page screenshot: %d dark pixels", n)
 	}
 	clip := need[[]byte](t)(p.ScreenshotClip(ctx, Clip{X: 0, Y: 0, W: 1000, H: 700, Scale: 1}))
 	if n := countDark(t, clip); n != 0 {
 		t.Fatalf("overlay visible in a clipped screenshot: %d dark pixels", n)
 	}
 	wg.Wait()
-	// Restored afterwards.
-	st, err := p.CursorState(ctx)
-	if err != nil || st.Display != "block" {
+	// Restored after the hides: a new trip is drawn again (the state alone
+	// would not show a stuck display:none counter painting nothing).
+	wg.Add(1)
+	go func() { defer wg.Done(); p.cursorMove(ctx, 900, 700) }()
+	time.Sleep(300 * time.Millisecond)
+	visible("after the captures")
+	// The full-page capture goes last: on headless Linux Chrome a
+	// beyond-viewport capture can leave later captures stale, which is
+	// Chrome's, not the overlay's.
+	if n := countDark(t, need[[]byte](t)(p.Screenshot(ctx, true))); n != 0 {
+		t.Fatalf("overlay visible in a full-page screenshot: %d dark pixels", n)
+	}
+	wg.Wait()
+	if st, err := p.CursorState(ctx); err != nil || st.Display != "block" {
 		t.Fatalf("overlay not restored after capture: %+v %v", st, err)
-	}
-	// Wake it (it fades after 3 s idle, and a slow machine can take that long
-	// over the captures above) and check it paints again.
-	// The host fades in (0.4 s) and needs a rendered frame, so poll with a
-	// deadline instead of sampling once.
-	cursorOn(p, ctx, 0)
-	p.cursorMove(ctx, 600, 500)
-	n := 0
-	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
-		if n = countDark(t, rawShot(t, p, ctx)); n >= 40 {
-			break
-		}
-	}
-	if n < 40 {
-		st, _ := p.CursorState(ctx)
-		img, _, _ := image.DecodeConfig(bytes.NewReader(rawShot(t, p, ctx)))
-		t.Fatalf("overlay not drawn after capture: %d dark pixels; state %+v; capture %dx%d; viewport %v",
-			n, st, img.Width, img.Height, mainJSON[[]float64](t, p, ctx, "[innerWidth, innerHeight, devicePixelRatio]"))
 	}
 }
 
