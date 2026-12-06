@@ -40,6 +40,7 @@ type Page struct {
 	oopif     map[cdproto.FrameID]*cdp.Session // frame id == iframe target id
 	dialog    *Dialog
 	kb        *keyboard.Keyboard
+	cur       cursorState   // pointer overlay, see cursor.go
 	dialogs   chan struct{} // receives when a dialog opens
 	tsMu      sync.Mutex
 	tsTries   map[string]tsAttempt
@@ -86,6 +87,7 @@ func New(ctx context.Context, id target.ID, s *cdp.Session) (*Page, error) {
 }
 
 func (p *Page) Close() {
+	p.closeCursor() // before stop: the tab's session may still be live
 	p.stop()
 	p.mu.Lock()
 	for _, c := range p.cancels {

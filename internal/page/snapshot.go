@@ -79,6 +79,7 @@ func (p *Page) Snapshot(ctx context.Context, o SnapshotOptions) (*Snapshot, erro
 	if d := p.OpenDialog(); d != nil {
 		return &Snapshot{Dialog: d}, nil
 	}
+	defer p.hideCursor(ctx)() // belt and braces: it is also out of flow and unreadable
 	fs, err := p.frames(ctx)
 	if err != nil {
 		return nil, err
