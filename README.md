@@ -165,6 +165,7 @@ brojev profile use work [--quit]                 # make it the default; --quit c
 brojev navigate '{"url":"https://example.com","profile":"work"}'   # one call on another profile
 brojev profile add bot --headless                # this profile's Chrome always runs headless
 brojev profile add default --headless=false      # the built-in default runs with a window even under BROJEV_HEADLESS=1
+brojev profile add watched --show-cursor         # draw a visible pointer while agents act (headed Chrome only)
 ```
 
 Profiles live in `~/.brojev/config.json` (`$BROJEV_HOME/config.json`), which you can also write yourself. A profile's optional `"headless": true|false` overrides the engine-wide default (`brojev daemon --headless`, `BROJEV_HEADLESS=1`, `embed.Config.Headless`) for the Chrome brojev launches on it; leave it out to use the default. The built-in `default` profile takes it too (its `dir` stays `~/.brojev/profile`). The setting is read when brojev launches that profile's Chrome: a Chrome already running on the profile's data dir is reattached in whatever mode it runs, so quit it (for example `brojev profile use other --quit`) for a change to apply. An attach-mode profile joins a Chrome that is already running, so `headless` is ignored there (and dropped by `profile add`). `brojev profile` lists headless profiles with a `headless` tag, and the profile tool's `list` and `current` report `headless` (the profile's own setting) and `launchHeadless` (what the next launch uses).
@@ -180,7 +181,19 @@ Profiles live in `~/.brojev/config.json` (`$BROJEV_HOME/config.json`), which you
 }
 ```
 
-Environment: `BROJEV_HOME` (default `~/.brojev`), `BROJEV_PROFILE` (ad hoc Chrome data dir for the daemon, which then drives only that one and refuses a profile chosen per session; `BROJEV_CHROME_PROFILE` picks a person in it), `BROJEV_PIN_PROFILE` (in the MCP server's env: the only profile that server's agents may use), `BROJEV_HEADLESS=1`, `BROJEV_ATTACH=1` (connect through `chrome://inspect/#remote-debugging` instead of launching with a debug port), `BROJEV_CHROME` (binary path), `BROJEV_CHROME_ARGS` (extra Chrome flags, space separated), `BROJEV_CDP_URL` (DevTools HTTP base of a Chrome you run, e.g. `http://127.0.0.1:9223`: the daemon attaches to it and never launches, quits or relaunches it; choosing or switching profiles is refused; the daemon keeps one idle `about:blank#brojev-guard` tab open, hidden from `tabs`, so the window never closes), `BROJEV_NO_SPAWN=1` (clients never start or replace the daemon and `brojev stop` is refused; they fail if it is not running or runs another version. The daemon itself still accepts `shutdown` from any socket client), `CAPSOLVER_API_KEY` (optional Turnstile and reCAPTCHA v2 fallback), `TURNSTILE_VISUAL` (`jev` adds the image click before CapSolver), `TURNSTILE_TIMEOUT_MS` (default 60000), `TYPESAFE_MODEL`, `JEV_PROVIDER` (`auto`, `openrouter` or `typesafe`), `JEV_ENDPOINT` (Jev URL override), `TEXT_MODEL`, `TEXT_MODEL_BASE_URL`.
+### Visible pointer
+
+A person watching a headed window sees nothing to follow when an agent acts, because brojev's input is CDP events that move no on-screen cursor. A profile may set `"show_cursor": true` (default false; `brojev profile add NAME --show-cursor`, the profile tool's `show_cursor`, or `embed.Config.ShowCursor` as the engine default) and brojev draws one over CDP, with nothing installed in Chrome:
+
+- a pointer that glides (ease in and out) to each target before the real input is sent, so you see it arrive and then the click; the action waits for the trip, 250 ms by default, `BROJEV_CURSOR_MS` to change it (0 jumps);
+- a ripple at each click (another colour for a right or middle click, two rings for a double click), the pointer carrying a drag from press to release, a small arrow for a scroll, and for typing a soft outline around the field plus a "typing" badge beside the pointer; select and upload count as a click on the element;
+- it fades out after 3 s idle, and is removed when the setting is turned off or the tab closes.
+
+It is a fixed-position host element on the page with a closed shadow root, `pointer-events: none`, the largest z-index and no layout effect (so `document.elementFromPoint` never returns it), injected for every new document of the tab so it survives navigation, in the top frame only (coordinates are viewport coordinates, which covers iframes). It hides itself (display none) while a screenshot or snapshot is taken and comes back afterwards, so agents never see it in pixels, elements or text. If it cannot be drawn on a page (a closed target, a `chrome://` page) it is skipped silently; an action never fails because of it. It does nothing in a headless Chrome, and costs nothing there. The setting is read on every call, so editing config.json needs no restart. Agents need not do anything.
+
+To see it, run the demo (headed Chrome, a login-like page, slowed down; needs ffmpeg for the video): `BROJEV_E2E=1 BROJEV_HEADED=1 BROJEV_CURSOR_DEMO=1 BROJEV_CURSOR_DEMO_DIR=/some/dir go test ./internal/page -run TestCursorDemo -v` writes `demo.mp4` and `sheet.png` there.
+
+Environment: `BROJEV_HOME` (default `~/.brojev`), `BROJEV_PROFILE` (ad hoc Chrome data dir for the daemon, which then drives only that one and refuses a profile chosen per session; `BROJEV_CHROME_PROFILE` picks a person in it), `BROJEV_PIN_PROFILE` (in the MCP server's env: the only profile that server's agents may use), `BROJEV_HEADLESS=1`, `BROJEV_CURSOR_MS` (pointer travel time in milliseconds when `show_cursor` is on, default 250, 0 to jump), `BROJEV_ATTACH=1` (connect through `chrome://inspect/#remote-debugging` instead of launching with a debug port), `BROJEV_CHROME` (binary path), `BROJEV_CHROME_ARGS` (extra Chrome flags, space separated), `BROJEV_CDP_URL` (DevTools HTTP base of a Chrome you run, e.g. `http://127.0.0.1:9223`: the daemon attaches to it and never launches, quits or relaunches it; choosing or switching profiles is refused; the daemon keeps one idle `about:blank#brojev-guard` tab open, hidden from `tabs`, so the window never closes), `BROJEV_NO_SPAWN=1` (clients never start or replace the daemon and `brojev stop` is refused; they fail if it is not running or runs another version. The daemon itself still accepts `shutdown` from any socket client), `CAPSOLVER_API_KEY` (optional Turnstile and reCAPTCHA v2 fallback), `TURNSTILE_VISUAL` (`jev` adds the image click before CapSolver), `TURNSTILE_TIMEOUT_MS` (default 60000), `TYPESAFE_MODEL`, `JEV_PROVIDER` (`auto`, `openrouter` or `typesafe`), `JEV_ENDPOINT` (Jev URL override), `TEXT_MODEL`, `TEXT_MODEL_BASE_URL`.
 
 ## Shared host daemon
 
@@ -209,6 +222,7 @@ import "github.com/barockok/brojev/embed"
 eng, err := embed.Start(ctx, embed.Config{
 	Home:     "/var/lib/myapp/brojev", // profiles, downloads, chrome.log
 	Headless: true,                    // default; a profile's "headless" in Home/config.json overrides it
+	ShowCursor: false,                 // default; a profile's "show_cursor" overrides it (headed Chrome only)
 	Env:      map[string]string{"OPENROUTER_API_KEY": key, "CAPSOLVER_API_KEY": cs},
 })
 if err != nil { ... }
@@ -222,7 +236,7 @@ _ = eng.CloseSession(ctx, "agent-42#w")
 
 - **One engine per process.** brojev reads its configuration from the process environment, so `Start` writes it there: `BROJEV_HOME` = `Config.Home`, every `Config.Env` entry (an empty value unsets), and it unsets `BROJEV_CDP_URL`, `BROJEV_NO_SPAWN`, `BROJEV_PIN_PROFILE`, `BROJEV_PROFILE`, `BROJEV_CHROME_PROFILE` and `BROJEV_ATTACH` unless `Config.Env` names them. A second `Start` fails until the first engine is closed.
 - **Keys** come from `Config.Env` (or variables the program already exported). `Home/env` is never read.
-- **Profiles**: `Config.Home/config.json` lists the profiles, in the format above. Write it before `Start` (or add profiles with the `profile` tool) to give each its own `"headless"` over `Config.Headless`, e.g. `default` headed, `ig-ai` headless, an attach-mode profile for a running Chrome.
+- **Profiles**: `Config.Home/config.json` lists the profiles, in the format above. Write it before `Start` (or add profiles with the `profile` tool) to give each its own `"headless"` over `Config.Headless`, e.g. `default` headed, `ig-ai` headless, an attach-mode profile for a running Chrome. The same file takes `"show_cursor": true` per profile (or `Config.ShowCursor` for all) to draw a visible pointer for a person watching a headed window, as described under "Visible pointer" above; `BROJEV_CURSOR_MS` goes in `Config.Env`.
 - **Sessions**: `MCPServer(base)` acts for a session base; a call with `"session":"w"` uses the window `base#w`, one without it the base's own window (`base@<profile>`). Nothing closes sessions on its own in-process (there are no leases): retire idle ones with `Sessions` and `CloseSession`. At most 8 named sessions run at once.
 - **Chrome** starts on the first call that needs it and keeps running after `Close`, as it does after the daemon stops; the next `Start` on the same Home reattaches to it.
 
