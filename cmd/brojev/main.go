@@ -96,7 +96,7 @@ func usage() {
   daemon [--headless] | doctor | status | stop | version
   run [--url U] [--value k=v]... [--file f]... [--expect text] [--json] <goal>
   bench [--out results.json] [--only name] [--repeat n] tasks.json
-  profile [list|current|chrome-profiles [name]|add <name> [--dir D] [--chrome-profile P] [--attach] [--headless[=false]]|use <name> [--quit]|remove <name>]
+  profile [list|current|chrome-profiles [name]|add <name> [--dir D] [--chrome-profile P] [--attach] [--headless[=false]] [--show-cursor[=false]]|use <name> [--quit]|remove <name>]
   navigate <url> | back | forward | reload | snapshot | screenshot [full]
   click <ref> | hover <ref> | type <ref> <text> | select <ref> <value>... | key <combo> | keytype <text>
   scroll [ref] [dy] | drag <from> <to> | upload <ref> <file>... | dialog accept|dismiss [text]
@@ -442,6 +442,8 @@ func runProfile(args []string) error {
 	quit := fs.Bool("quit", false, "use: also close the previous profile's Chrome")
 	var headless optBool
 	fs.Var(&headless, "headless", "add: launch this profile's Chrome headless (--headless) or with a window (--headless=false); omit for the engine default")
+	var showCursor optBool
+	fs.Var(&showCursor, "show-cursor", "add: draw a visible pointer in the page while agents act, for a person watching a headed window (--show-cursor=false turns it off); omit for the default (off)")
 	fs.Parse(args)
 	if name == "" && fs.NArg() > 0 {
 		name = fs.Arg(0)
@@ -454,6 +456,9 @@ func runProfile(args []string) error {
 	params := map[string]any{"action": action, "name": name, "dir": *dir, "chromeProfile": *sub, "attach": *attach, "quit": *quit}
 	if headless.set {
 		params["headless"] = headless.v
+	}
+	if showCursor.set {
+		params["show_cursor"] = showCursor.v
 	}
 	var raw json.RawMessage
 	if err := daemon.Call(ctx, "profile", params, &raw); err != nil {
@@ -471,6 +476,7 @@ func runProfile(args []string) error {
 			Connected     bool   `json:"connected"`
 			Exists        bool   `json:"exists"`
 			Headless      *bool  `json:"launchHeadless"`
+			ShowCursor    *bool  `json:"show_cursor"`
 		}
 		if json.Unmarshal(raw, &ps) == nil {
 			for _, p := range ps {
@@ -487,6 +493,9 @@ func runProfile(args []string) error {
 				}
 				if p.Headless != nil && *p.Headless {
 					tags = append(tags, "headless")
+				}
+				if p.ShowCursor != nil && *p.ShowCursor {
+					tags = append(tags, "cursor")
 				}
 				if p.Connected {
 					tags = append(tags, "connected")

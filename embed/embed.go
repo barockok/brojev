@@ -97,6 +97,22 @@
 // that profile's dir keeps its mode until it is quit. An attach-mode
 // profile joins a Chrome that is already running, so "headless" is ignored
 // there.
+//
+// # Visible pointer
+//
+// A profile may also set "show_cursor": true (or false) to draw an artificial
+// pointer in the page while the agent acts: the pointer glides to each target
+// and waits to arrive before the real input is sent, a ripple marks clicks, a
+// "typing" badge and a field outline show text entry, and a small arrow hints
+// at a scroll. It is for a person watching a headed window (transmid sets it
+// per profile), drawn over CDP by brojev with nothing installed in Chrome.
+// Config.ShowCursor is the default for profiles that do not say; the setting
+// is read on every call, so editing config.json needs no restart. It does
+// nothing in a headless Chrome. The overlay is never in screenshots or
+// snapshots that agents receive, takes no clicks, and has no layout effect;
+// agents need not do anything. BROJEV_CURSOR_MS sets the pointer's travel time.
+//
+//	"default": {"show_cursor": true}
 package embed
 
 import (
@@ -127,6 +143,13 @@ type Config struct {
 	// profile; a profile's "headless" in Home/config.json overrides it (see
 	// the package doc).
 	Headless bool
+	// ShowCursor draws a visible pointer, click ripple and typing badge in
+	// the page while an agent acts, so a person watching a headed window can
+	// follow along. It is the default for every profile; a profile's
+	// "show_cursor" in Home/config.json overrides it (see the package doc).
+	// Off by default, and never drawn in a headless Chrome. The travel time
+	// is BROJEV_CURSOR_MS (milliseconds, default 250, 0 to jump), set in Env.
+	ShowCursor bool
 	// Env is set into the process environment at Start, e.g.
 	// TYPESAFE_API_KEY, JEV_API_KEY, OPENROUTER_API_KEY, TEXT_MODEL_API_KEY,
 	// CAPSOLVER_API_KEY, JEV_PROVIDER, TURNSTILE_*, RECAPTCHA_*,
@@ -202,7 +225,7 @@ func Start(ctx context.Context, cfg Config) (*Engine, error) {
 	if err := os.Setenv("BROJEV_HOME", home); err != nil {
 		return nil, err
 	}
-	srv := &daemon.Server{Headless: cfg.Headless, NoEnvFile: true, KeepSessions: cfg.KeepSessions}
+	srv := &daemon.Server{Headless: cfg.Headless, ShowCursor: cfg.ShowCursor, NoEnvFile: true, KeepSessions: cfg.KeepSessions}
 	if err := srv.Init(); err != nil {
 		return nil, fmt.Errorf("embed: %w", err)
 	}

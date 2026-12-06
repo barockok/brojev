@@ -84,8 +84,17 @@ var pageTools = map[string]bool{
 	"emulate": true, "grant": true, "state_save": true, "state_load": true, "fetch": true,
 }
 
-// current returns the page sess is driving, giving it a tab if needed.
+// current returns the page sess is driving, giving it a tab if needed, with
+// the pointer overlay set as the profile asks.
 func (s *Server) current(ctx context.Context, b *browser.Browser, sess *session) (*page.Page, error) {
+	p, err := s.currentTab(ctx, b, sess)
+	if err == nil {
+		s.applyCursor(ctx, sess, p)
+	}
+	return p, err
+}
+
+func (s *Server) currentTab(ctx context.Context, b *browser.Browser, sess *session) (*page.Page, error) {
 	s.mu.Lock()
 	cur := sess.cur
 	p := sess.ln.pages[cur]
