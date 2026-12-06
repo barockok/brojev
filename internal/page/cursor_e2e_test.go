@@ -25,7 +25,7 @@ import (
 func init() {
 	// Light, text-free page: the overlay's dark pointer is then the only dark
 	// thing on it, which the screenshot tests look for.
-	fixtures["/cursor"] = `<title>cursor</title><style>html{overflow:hidden}</style><body style="margin:0;background:#e5e7eb;height:2400px">
+	fixtures["/cursor"] = `<title>cursor</title><style>html{overflow:hidden}</style><body style="margin:0;background:#e5e7eb;height:1300px">
 <button id=b aria-label="Go" style="position:absolute;left:300px;top:200px;width:160px;height:60px;background:#fde68a;border:0" onclick="out.textContent='clicked'"></button>
 <input id=f aria-label="Name" style="position:absolute;left:300px;top:320px;width:240px;height:36px;border:1px solid #9ca3af">
 <p id=out style="position:absolute;left:10px;top:500px;color:#6b7280"></p>`
@@ -197,7 +197,11 @@ func rawShot(t *testing.T, p *Page, ctx context.Context) []byte {
 }
 
 func TestCursorHiddenInScreenshots(t *testing.T) {
-	p, ctx := open(t, "/cursor")
+	p, _ := open(t, "/cursor")
+	// Software-rendered CI Chrome takes seconds per capture, and this test
+	// takes eight: it gets a budget of its own, not open()'s 60 s.
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
 	cursorOn(p, ctx, 1500*time.Millisecond)
 	if n := countDark(t, need[[]byte](t)(p.Screenshot(ctx, false))); n != 0 {
 		t.Fatalf("%d dark pixels on a plain page", n)
