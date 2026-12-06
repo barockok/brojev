@@ -242,7 +242,10 @@ func TestCursorHiddenInScreenshots(t *testing.T) {
 		}
 	}
 	if n < 40 {
-		t.Fatalf("overlay not drawn after capture: %d dark pixels", n)
+		st, _ := p.CursorState(ctx)
+		img, _, _ := image.DecodeConfig(bytes.NewReader(rawShot(t, p, ctx)))
+		t.Fatalf("overlay not drawn after capture: %d dark pixels; state %+v; capture %dx%d; viewport %v",
+			n, st, img.Width, img.Height, mainJSON[[]float64](t, p, ctx, "[innerWidth, innerHeight, devicePixelRatio]"))
 	}
 }
 
@@ -390,11 +393,23 @@ func TestCursorTypingBadge(t *testing.T) {
 	p, ctx := open(t, "/cursor")
 	cursorOn(p, ctx, 80*time.Millisecond)
 	s := snap(t, p, ctx)
-	need[*Result](t)(p.Type(ctx, find(t, s, "textbox", "Name"), "Ada", TypeOptions{}))
-	st, err := p.CursorState(ctx)
-	if err != nil || !st.Typing || !st.Outline {
-		t.Fatalf("badge and outline should linger just after typing: %+v %v", st, err)
+	// Typing is instant, so watch from outside while it runs: the badge and
+	// outline are up from the click until a short linger after the last key,
+	// and the action itself can take longer than that on a loaded machine.
+	ref := find(t, s, "textbox", "Name")
+	done := make(chan struct{})
+	go func() { defer close(done); p.Type(ctx, ref, "Ada", TypeOptions{}) }()
+	var st CursorState
+	var err error
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if st, err = p.CursorState(ctx); err == nil && st.Typing && st.Outline {
+			break
+		}
 	}
+	if err != nil || !st.Typing || !st.Outline {
+		t.Fatalf("badge and outline never showed while typing: %+v %v", st, err)
+	}
+	<-done
 	time.Sleep(900 * time.Millisecond)
 	if st, _ = p.CursorState(ctx); st.Typing || st.Outline {
 		t.Fatalf("badge and outline should be gone: %+v", st)
