@@ -210,3 +210,76 @@ func TestHeadlessAdd(t *testing.T) {
 }
 
 func ptr(b bool) *bool { return &b }
+
+func tp(b bool) *bool { return &b }
+
+// TestShowCursorConfig: a profile's "show_cursor" is read from config.json
+// (also on the built-ins), CursorOr falls back to the engine default when it
+// is absent, and unlike headless it is kept in attach mode (the user's real
+// Chrome is a headed window the owner may watch).
+func TestShowCursorConfig(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("BROJEV_PROFILE", "")
+	t.Setenv("BROJEV_ATTACH", "")
+	cfg := `{"profiles": {
+  "default": {"show_cursor": true},
+  "on":  {"dir": "` + filepath.Join(home, "on") + `", "show_cursor": true},
+  "off": {"dir": "` + filepath.Join(home, "off") + `", "show_cursor": false},
+  "att": {"dir": "` + filepath.Join(home, "att") + `", "attach": true, "show_cursor": true},
+  "none": {"dir": "` + filepath.Join(home, "none") + `"}
+}}`
+	if err := os.WriteFile(filepath.Join(home, "config.json"), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		def  bool
+		want bool
+	}{
+		{"default", false, true}, {"on", false, true}, {"off", true, false},
+		{"att", false, true}, {"none", false, false}, {"none", true, true}, {"chrome", true, true},
+	} {
+		p, ok := c.Get(home, tc.name)
+		if !ok {
+			t.Fatalf("no profile %s", tc.name)
+		}
+		if got := p.CursorOr(tc.def); got != tc.want {
+			t.Errorf("%s CursorOr(%v) = %v, want %v", tc.name, tc.def, got, tc.want)
+		}
+	}
+	if p, err := Resolve(home, "on"); err != nil || p.ShowCursor == nil || !*p.ShowCursor {
+		t.Fatalf("resolve: %+v %v", p, err)
+	}
+}
+
+// TestShowCursorAdd: add stores the setting (also on built-ins), and an
+// absent setting writes no key.
+func TestShowCursorAdd(t *testing.T) {
+	home := t.TempDir()
+	c, _ := Load(home)
+	p, err := c.Add(home, Profile{Name: "w", ShowCursor: tp(true)})
+	if err != nil || p.ShowCursor == nil || !*p.ShowCursor {
+		t.Fatalf("add: %+v %v", p, err)
+	}
+	if _, err := c.Add(home, Profile{Name: "default", ShowCursor: tp(true)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Add(home, Profile{Name: "plain"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Save(home); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(filepath.Join(home, "config.json"))
+	if n := strings.Count(string(b), `"show_cursor"`); n != 2 {
+		t.Fatalf("config.json has %d show_cursor keys: %s", n, b)
+	}
+	c, _ = Load(home)
+	if d, _ := c.Get(home, "default"); !d.CursorOr(false) {
+		t.Fatalf("builtin default lost show_cursor: %+v", d)
+	}
+}
