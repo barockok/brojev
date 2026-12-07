@@ -40,6 +40,7 @@ type Page struct {
 	oopif     map[cdproto.FrameID]*cdp.Session // frame id == iframe target id
 	dialog    *Dialog
 	kb        *keyboard.Keyboard
+	secrets   secretState   // typed secrets, see secret.go
 	cur       cursorState   // pointer overlay, see cursor.go
 	dialogs   chan struct{} // receives when a dialog opens
 	tsMu      sync.Mutex
@@ -186,6 +187,9 @@ func (p *Page) OpenDialog() *Dialog {
 
 // HandleDialog accepts or dismisses the open dialog.
 func (p *Page) HandleDialog(ctx context.Context, accept bool, text string) (*Dialog, error) {
+	if err := refuseRefs("the dialog text", text); err != nil {
+		return nil, err
+	}
 	d := p.OpenDialog()
 	if d == nil {
 		return nil, errors.New("no dialog is open")

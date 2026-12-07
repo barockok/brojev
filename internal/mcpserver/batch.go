@@ -13,6 +13,8 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/barockok/brojev/internal/secret"
 )
 
 const maxBatchSteps = 50
@@ -258,6 +260,21 @@ func checkStep(i int, s BatchStep) (args map[string]any, method string, plain bo
 		if errors.As(err, &te) {
 			return nil, "", false, errf("argument %q must be %s, not %s", te.Field, jsonKind(te.Type), te.Value)
 		}
+		return nil, "", false, errf("%v", err)
+	}
+	// Secret references: whole-batch validation, so a step the engine would
+	// refuse cannot leave a half-done form. (Whether a resolver is configured
+	// is the engine's to say; it refuses that step when it runs.)
+	if s.Tool == "type" {
+		if err := secret.ScanArgs(args, "text"); err != nil {
+			return nil, "", false, errf("%v", err)
+		}
+		txt, _ := args["text"].(string)
+		app, _ := args["append"].(bool)
+		if err := secret.CheckType(txt, app, true); err != nil {
+			return nil, "", false, errf("%v", err)
+		}
+	} else if err := secret.ScanArgs(args); err != nil {
 		return nil, "", false, errf("%v", err)
 	}
 	if s.Tool == "eval" {

@@ -204,3 +204,45 @@ func TestWaitTool(t *testing.T) {
 		t.Fatalf("text: %q", out)
 	}
 }
+
+// A secret reference is only a step's text for type. In any other step, or
+// with append, or inside a near-miss, the whole batch is rejected before
+// any step runs, so a refused step cannot leave a half-done form.
+func TestBatchSecretRefs(t *testing.T) {
+	ref := "{{secret:site/pw}}"
+	f := &fakeCaller{answers: map[string]string{"type": `{"ms":1}`, "keytype": `{"ms":1}`, "snapshot": `{"text":"s"}`}}
+	cs := connect(t, f, Options{SessionBase: "b"})
+	typeStep := func(args map[string]any) map[string]any {
+		return map[string]any{"tool": "type", "args": args}
+	}
+	bad := map[string]map[string]any{
+		"key text":    {"tool": "key", "args": map[string]any{"text": ref}},
+		"eval":        {"tool": "eval", "args": map[string]any{"js": "'" + ref + "'"}},
+		"navigate":    {"tool": "navigate", "args": map[string]any{"url": "https://e.test/" + ref}},
+		"select":      {"tool": "select", "args": map[string]any{"ref": "e1", "values": []any{ref}}},
+		"dialog":      {"tool": "dialog", "args": map[string]any{"accept": true, "text": ref}},
+		"tabs":        {"tool": "tabs", "args": map[string]any{"action": "new", "url": ref}},
+		"fetch":       {"tool": "fetch", "args": map[string]any{"url": ref}},
+		"append":      typeStep(map[string]any{"ref": "e1", "text": ref, "append": true}),
+		"near-miss":   typeStep(map[string]any{"ref": "e1", "text": "x" + ref}),
+		"type ref el": typeStep(map[string]any{"ref": ref, "text": "x"}),
+	}
+	for name, step := range bad {
+		res, out := callTool(t, cs, "batch", map[string]any{"steps": []any{
+			typeStep(map[string]any{"ref": "e1", "text": "ok"}), step,
+		}})
+		if !res.IsError || !strings.Contains(out, "batch step 2") || !strings.Contains(out, "nothing was executed") || strings.Contains(out, "site/pw") {
+			t.Errorf("%s: %v %q", name, res.IsError, out)
+		}
+	}
+	if len(f.calls) != 0 {
+		t.Fatalf("calls made: %+v", f.calls)
+	}
+	res, out := callTool(t, cs, "batch", map[string]any{"steps": []any{typeStep(map[string]any{"ref": "e1", "text": ref, "submit": true})}})
+	if res.IsError || len(f.calls) < 1 || f.calls[0].method != "type" || f.calls[0].params["text"] != ref {
+		t.Fatalf("a reference in a type step: %v %q %+v", res.IsError, out, f.calls)
+	}
+	if strings.Contains(out, "site/pw") {
+		t.Fatalf("the step output shows the reference text: %q", out)
+	}
+}

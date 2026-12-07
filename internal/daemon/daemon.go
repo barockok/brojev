@@ -30,6 +30,7 @@ import (
 	"github.com/barockok/brojev/internal/llm"
 	"github.com/barockok/brojev/internal/page"
 	"github.com/barockok/brojev/internal/profile"
+	"github.com/barockok/brojev/internal/secret"
 )
 
 // Home is brojev's state dir: $BROJEV_HOME or ~/.brojev.
@@ -86,6 +87,10 @@ type Server struct {
 	// same home, so a restart keeps an agent's tabs in its session. See
 	// persist.go.
 	KeepSessions bool
+	// Secrets resolves secret references typed with the type tool (see
+	// package secret). Nil turns the feature off: such a type call fails
+	// and types nothing.
+	Secrets secret.Resolver
 
 	mu       sync.Mutex
 	links    map[string]*link // data dir -> the Chrome of the profiles on it
@@ -455,6 +460,9 @@ func (s *Server) dropLocked(ln *link) {
 }
 
 func (s *Server) dispatch(ctx context.Context, req Request) (any, error) {
+	if err := s.checkSecretRefs(req); err != nil {
+		return nil, err
+	}
 	switch req.Method {
 	case "ping":
 		return map[string]any{"pid": os.Getpid(), "uptimeSec": int(time.Since(s.started).Seconds()), "version": version.Version}, nil

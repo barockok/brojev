@@ -2,10 +2,13 @@
 // scripts cannot see or tamper with it. Element refs are stable integer ids
 // held through WeakRefs: a ref stays valid while its node stays connected.
 (() => {
-  const VERSION = 6;
+  const VERSION = 7;
   if (globalThis.__bj && globalThis.__bj.v === VERSION) return;
 
   const ids = new WeakMap();
+  // Elements the engine typed a secret into. The set lives in this isolated
+  // world: page scripts can neither read it nor clear a mark.
+  const secrets = new WeakSet();
   const refs = new Map();
   let next = 1;
 
@@ -128,7 +131,7 @@
     const tag = el.localName;
     if (tag === "input") {
       const t = (el.type || "").toLowerCase();
-      if (["button", "submit", "reset"].includes(t) && el.value) return clean(el.value);
+      if (["button", "submit", "reset"].includes(t) && el.value && !secrets.has(el)) return clean(el.value);
       if (t === "image" && el.alt) return clean(el.alt);
       if (el.placeholder) return clean(el.placeholder);
     }
@@ -146,6 +149,12 @@
 
   const value = (el) => {
     const tag = el.localName;
+    if (secrets.has(el)) {
+      // Whatever the type attribute says now (a "show password" toggle turns
+      // password into text), a field holding a typed secret is masked.
+      const v = el.isContentEditable && tag !== "input" && tag !== "textarea" ? el.innerText : el.value;
+      return v ? "•".repeat(Math.min(v.length, 8)) : "";
+    }
     if (tag === "select") {
       return clean(Array.from(el.selectedOptions).map((o) => o.label || o.text).join(", "));
     }
@@ -413,6 +422,34 @@
     return a === el || el.contains(a);
   };
 
+  const deepActive = () => {
+    let a = document.activeElement;
+    while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
+    return a;
+  };
+
+  const markSecret = (id, on) => {
+    const el = get(id);
+    if (on) secrets.add(el); else secrets.delete(el);
+    return true;
+  };
+
+  const isSecret = (id) => secrets.has(get(id));
+
+  // activeSecret: the focused element of this frame holds a typed secret.
+  const activeSecret = () => {
+    const a = deepActive();
+    return !!a && secrets.has(a);
+  };
+
+  // secretTarget reports whether el has focus right now, and its tag and
+  // input type as they are at this moment.
+  const secretTarget = (id) => {
+    const el = get(id);
+    const a = deepActive();
+    return { focused: a === el, tag: el.localName, type: el.localName === "input" ? (el.type || "").toLowerCase() : "" };
+  };
+
   const selectOptions = (id, wanted) => {
     const el = get(id);
     if (el.localName !== "select") throw new Error("not a <select>: " + describe(el));
@@ -456,5 +493,5 @@
     return t.includes(s);
   };
 
-  globalThis.__bj = { v: VERSION, idOf, get, snapshot, prep, focusEl, selectOptions, setValue, frameBox, hasText, describe };
+  globalThis.__bj = { v: VERSION, markSecret, isSecret, activeSecret, secretTarget, idOf, get, snapshot, prep, focusEl, selectOptions, setValue, frameBox, hasText, describe };
 })();
