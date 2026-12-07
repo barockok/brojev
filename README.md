@@ -223,6 +223,7 @@ eng, err := embed.Start(ctx, embed.Config{
 	Home:     "/var/lib/myapp/brojev", // profiles, downloads, chrome.log
 	Headless: true,                    // default; a profile's "headless" in Home/config.json overrides it
 	ShowCursor: false,                 // default; a profile's "show_cursor" overrides it (headed Chrome only)
+	Secrets:  resolveSecret,           // optional, see "Secrets for agents" below; nil = off
 	Env:      map[string]string{"OPENROUTER_API_KEY": key, "CAPSOLVER_API_KEY": cs},
 })
 if err != nil { ... }
@@ -239,6 +240,29 @@ _ = eng.CloseSession(ctx, "agent-42#w")
 - **Profiles**: `Config.Home/config.json` lists the profiles, in the format above. Write it before `Start` (or add profiles with the `profile` tool) to give each its own `"headless"` over `Config.Headless`, e.g. `default` headed, `ig-ai` headless, an attach-mode profile for a running Chrome. The same file takes `"show_cursor": true` per profile (or `Config.ShowCursor` for all) to draw a visible pointer for a person watching a headed window, as described under "Visible pointer" above; `BROJEV_CURSOR_MS` goes in `Config.Env`.
 - **Sessions**: `MCPServer(base)` acts for a session base; a call with `"session":"w"` uses the window `base#w`, one without it the base's own window (`base@<profile>`). Nothing closes sessions on its own in-process (there are no leases): retire idle ones with `Sessions` and `CloseSession`. At most 8 named sessions run at once.
 - **Chrome** starts on the first call that needs it and keeps running after `Close`, as it does after the daemon stops; the next `Start` on the same Home reattaches to it.
+
+### Secrets for agents
+
+`embed.Config.Secrets` lets a remote agent type a password it never sees. The agent passes a reference as the whole text of `type` (or of a `type` batch step), for example `{{secret:instagram/password}}`, and your resolver supplies the value at the moment of typing:
+
+```go
+Secrets: func(ctx context.Context, r embed.SecretRequest) (string, error) {
+	// r.Ref, r.Profile, r.Session (the key Sessions reports), r.TopURL, r.FrameURL, r.Tag, r.InputType
+	if r.Ref != "{{secret:instagram/password}}" || !strings.HasPrefix(r.FrameURL, "https://www.instagram.com/") {
+		return "", errors.New("that secret is not for this page") // shown to the agent unchanged
+	}
+	return vault.Get(ctx, "instagram/password")
+},
+```
+
+- A reference is text that matches `^\{\{secret:[^{}\s]+\}\}$` exactly. Text that contains `{{secret:` but is not exactly a reference is a near-miss.
+- The resolver runs after the field is found and focused, immediately before the text is inserted. `TopURL` and `FrameURL` come from the CDP frame tree at that moment (equal in the main frame), so a resolver can bind a secret to one site, including when the field sits in an iframe. A resolver error types nothing and reaches the agent unchanged, so it must not contain the value.
+- The value goes to the field and nowhere else. Where the typed text would be shown (tool result, batch step line, the cursor overlay's typing badge), the reference stands in, and brojev logs nothing from the type path. Replies are also scrubbed of an exact echo of the value (it as typed, URL-encoded, HTML-escaped or JSON-escaped, when it is at least 4 characters), for example a GET form that puts it in the URL.
+- The field is marked inside brojev's isolated world, where the page cannot see or clear the mark. While marked, snapshots mask its value whatever its `type` attribute is (a "show password" toggle turns `password` into `text`), `type` with `append` and `key` text are refused, and so are copy and cut key combos. A normal `type` on it replaces the value and clears the mark (a reference marks it again). Only text inputs and textareas take a reference; date and other native pickers, checkboxes and contenteditable editors refuse it.
+- A reference is refused, with a clear error and no side effect, everywhere else text is accepted: `key` text, `dialog` text, the `run` goal and values (the run agent sends them to external LLMs), `eval`, `navigate`, `tabs` and `fetch` URLs, `select` values, and the same as batch steps (the batch is rejected before any step runs). A near-miss is also refused in `type`, and `append: true` with a reference is refused.
+- With `Secrets` nil a reference is refused too and nothing is typed (never the literal text); text without `{{secret:` behaves as before.
+
+Not covered, because the page and the browser can show a secret once it is typed: page scripts (and `eval`, which runs in the page's own world) can read the field, and a screenshot shows a field that the page displays as plain text. Treat the sites you let agents type secrets into as trusted with the value, and bind each secret to its site in the resolver.
 
 ## Tests
 

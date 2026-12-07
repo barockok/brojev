@@ -13,6 +13,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
+	"net/url"
 	"regexp"
 	"sort"
 	"strings"
@@ -165,10 +167,16 @@ func Redact(s string, values []string) string {
 		if len(v) < MinRedact {
 			continue
 		}
-		s = strings.ReplaceAll(s, v, Placeholder)
+		// The value as typed, and the forms a page or Chrome echoes it in:
+		// JSON-escaped (an eval result), URL-encoded (a GET form, in the URL)
+		// and HTML-escaped (text a page renders back).
+		forms := []string{v, url.QueryEscape(v), url.PathEscape(v), html.EscapeString(v)}
 		if b, err := json.Marshal(v); err == nil && len(b) > 2 {
-			if esc := string(b[1 : len(b)-1]); esc != v {
-				s = strings.ReplaceAll(s, esc, Placeholder)
+			forms = append(forms, string(b[1:len(b)-1]))
+		}
+		for _, f := range forms {
+			if len(f) >= MinRedact {
+				s = strings.ReplaceAll(s, f, Placeholder)
 			}
 		}
 	}

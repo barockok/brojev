@@ -113,6 +113,38 @@
 // agents need not do anything. BROJEV_CURSOR_MS sets the pointer's travel time.
 //
 //	"default": {"show_cursor": true}
+//
+// # Secrets
+//
+// Config.Secrets lets an agent type a password it never sees. The agent
+// calls type with the text {{secret:instagram/password}} (a reference: the
+// whole text matches ^\{\{secret:[^{}\s]+\}\}$). The engine finds and
+// focuses the field, reads the frame URLs from the CDP frame tree, calls the
+// resolver with a SecretRequest (the reference, profile, session key,
+// top-level and frame URLs, the element's tag and input type), and inserts
+// the value it returns. A resolver should check the URLs, so a reference
+// only ever types into the site it belongs to.
+//
+//	Secrets: func(ctx context.Context, r embed.SecretRequest) (string, error) {
+//		if r.Ref != "{{secret:instagram/password}}" || !strings.HasPrefix(r.FrameURL, "https://www.instagram.com/") {
+//			return "", errors.New("that secret is not for this page")
+//		}
+//		return vault.Get(ctx, "instagram/password")
+//	}
+//
+// The value reaches the field and nothing else: not the tool result, the
+// batch step text, logs, the cursor overlay or the run agent's models, where
+// the reference is shown instead. The field is marked inside brojev's
+// isolated world, where the page cannot see or clear the mark: snapshots
+// mask its value whatever its type attribute becomes (a "show password"
+// toggle), type with append and key typing text (or copying or cutting) are
+// refused on it, and a normal type replaces the value and clears the mark.
+// A reference, or any text containing "{{secret:", is refused with no side
+// effect in every other place text is accepted (key, dialog, run goal and
+// values, eval, navigate, tabs, fetch, select), and a near-miss is refused in
+// type. With Secrets nil a reference is refused too, and plain text behaves
+// as before. Limits: the page itself can read what is typed into it, and so
+// can eval (main world) and a screenshot of a field showing plain text.
 package embed
 
 import (
@@ -129,6 +161,7 @@ import (
 
 	"github.com/barockok/brojev/internal/daemon"
 	"github.com/barockok/brojev/internal/mcpserver"
+	"github.com/barockok/brojev/internal/secret"
 )
 
 // Config configures the engine. See the package doc for how it reaches the
@@ -164,7 +197,23 @@ type Config struct {
 	// session back the tabs that still exist, when its profile's Chrome is
 	// first used. Close never closes tabs, so they are there to restore.
 	KeepSessions bool
+	// Secrets lets agents type a secret they never see. An agent passes the
+	// reference {{secret:name}} as the whole text of the type tool, and
+	// the engine calls Secrets with it after the field is found and focused,
+	// immediately before the text is inserted, and types the value it
+	// returns. Nil (the default) turns the feature off: such a type call
+	// fails and types nothing. See "Secrets" in the package doc.
+	Secrets SecretResolver
 }
+
+// SecretRequest is what the engine tells a SecretResolver about one typing
+// of a secret reference. URLs come from the CDP frame tree at that moment.
+type SecretRequest = secret.Request
+
+// SecretResolver returns the value for r.Ref, or an error. The error text
+// reaches the agent unchanged, so it must not contain the value. It runs
+// inside the type call and should return quickly; ctx ends with the call.
+type SecretResolver = secret.Resolver
 
 // strayEnv are variables that redirect the engine to another Chrome, profile
 // or daemon. Inherited values are dropped unless Config.Env sets them.
@@ -225,7 +274,7 @@ func Start(ctx context.Context, cfg Config) (*Engine, error) {
 	if err := os.Setenv("BROJEV_HOME", home); err != nil {
 		return nil, err
 	}
-	srv := &daemon.Server{Headless: cfg.Headless, ShowCursor: cfg.ShowCursor, NoEnvFile: true, KeepSessions: cfg.KeepSessions}
+	srv := &daemon.Server{Headless: cfg.Headless, ShowCursor: cfg.ShowCursor, NoEnvFile: true, KeepSessions: cfg.KeepSessions, Secrets: cfg.Secrets}
 	if err := srv.Init(); err != nil {
 		return nil, fmt.Errorf("embed: %w", err)
 	}

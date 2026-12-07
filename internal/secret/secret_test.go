@@ -110,6 +110,15 @@ func TestRedact(t *testing.T) {
 	if got := Redact(`{"v":"a\"bcd"}`, []string{`a"bcd`}); got != `{"v":"[secret]"}` {
 		t.Errorf("escaped form: %q", got)
 	}
+	if got := Redact("http://x/?pw=a%26b+c%21d", []string{"a&b c!d"}); got != "http://x/?pw=[secret]" {
+		t.Errorf("url-encoded form: %q", got)
+	}
+	if got := Redact("<p>a&amp;b</p>", []string{"a&b-c"}); got != "<p>a&amp;b</p>" {
+		t.Errorf("unrelated text changed: %q", got)
+	}
+	if got := Redact("<p>a&amp;b-c</p>", []string{"a&b-c"}); got != "<p>[secret]</p>" {
+		t.Errorf("html-escaped form: %q", got)
+	}
 	if got := Redact("abc", []string{"ab"}); got != "abc" {
 		t.Errorf("short value redacted: %q", got)
 	}
