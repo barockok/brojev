@@ -18,6 +18,7 @@ import (
 
 	"github.com/barockok/brojev/internal/cursor"
 	"github.com/barockok/brojev/internal/keyboard"
+	"github.com/barockok/brojev/internal/secret"
 )
 
 // Result describes what an action did, so the caller rarely needs another
@@ -362,13 +363,29 @@ var nativePicker = map[string]bool{"date": true, "time": true, "datetime-local":
 type TypeOptions struct {
 	Append bool `json:"append,omitempty"` // keep existing content (default replaces it)
 	Submit bool `json:"submit,omitempty"` // press Enter afterwards
+	// Secret resolves a secret reference given as the text. Nil refuses any
+	// reference, so a caller without a resolver never types one literally.
+	Secret SecretFunc `json:"-"`
 }
 
 // Type focuses ref and enters text, replacing its content unless Append.
 func (p *Page) Type(ctx context.Context, r, text string, o TypeOptions) (*Result, error) {
+	switch err := secret.CheckType(text, o.Append, o.Secret != nil); {
+	case err != nil:
+		return nil, err
+	case secret.Classify(text) == secret.Ref:
+		return p.typeSecret(ctx, r, o)
+	}
 	f, id, pt, err := p.point(ctx, r, "{editable:true}")
 	if err != nil {
 		return nil, err
+	}
+	marked, err := p.isSecretEl(ctx, f, id)
+	if err != nil {
+		return nil, err
+	}
+	if marked && o.Append {
+		return nil, errMarked
 	}
 	if pt.Tag == "input" && nativePicker[pt.Type] {
 		// Browser-native picker UI: set the value directly (e.g. 2026-11-20).
@@ -409,6 +426,12 @@ func (p *Page) Type(ctx context.Context, r, text string, o TypeOptions) (*Result
 				return err
 			}
 		}
+		if marked {
+			// The secret was replaced (focusEl selected it all), so the mark goes.
+			if err := p.eval(ctx, f, fmt.Sprintf("__bj.markSecret(%d, false)", id), nil); err != nil {
+				return err
+			}
+		}
 		if o.Submit {
 			return kb.Press(ctx, "Enter")
 		}
@@ -418,6 +441,9 @@ func (p *Page) Type(ctx context.Context, r, text string, o TypeOptions) (*Result
 
 // Select chooses options of a native <select> by value or label.
 func (p *Page) Select(ctx context.Context, r string, values []string) (*Result, error) {
+	if err := refuseRefs("the select values", values...); err != nil {
+		return nil, err
+	}
 	f, id, _, err := p.locate(ctx, r)
 	if err != nil {
 		return nil, err
@@ -437,6 +463,9 @@ func (p *Page) Select(ctx context.Context, r string, values []string) (*Result, 
 
 // Key presses a key combo on the focused element, e.g. "Enter", "Meta+A".
 func (p *Page) Key(ctx context.Context, combo string) (*Result, error) {
+	if err := p.checkKeyCombo(ctx, combo); err != nil {
+		return nil, err
+	}
 	return p.do(ctx, func(ctx context.Context) error {
 		p.cursorTyping(ctx, true, nil)
 		defer p.cursorTyping(ctx, false, nil)
@@ -446,6 +475,14 @@ func (p *Page) Key(ctx context.Context, combo string) (*Result, error) {
 
 // KeyType types text into the focused element key by key.
 func (p *Page) KeyType(ctx context.Context, text string) (*Result, error) {
+	if secret.Classify(text) != secret.Plain {
+		return nil, secret.ErrElsewhere("the key text")
+	}
+	if on, err := p.focusedSecret(ctx); err != nil {
+		return nil, err
+	} else if on {
+		return nil, errMarked
+	}
 	return p.do(ctx, func(ctx context.Context) error {
 		p.cursorTyping(ctx, true, nil)
 		defer p.cursorTyping(ctx, false, nil)
@@ -744,6 +781,9 @@ func (p *Page) Front(ctx context.Context) error {
 
 // Navigate loads url in this tab.
 func (p *Page) Navigate(ctx context.Context, url string) (*Result, error) {
+	if err := refuseRefs("the url", url); err != nil {
+		return nil, err
+	}
 	if p.OpenDialog() != nil {
 		return nil, ErrDialogOpen
 	}
@@ -851,6 +891,9 @@ func (p *Page) ScreenshotClip(ctx context.Context, c Clip) ([]byte, error) {
 
 // Eval runs JavaScript in the page's main world (page globals visible).
 func (p *Page) Eval(ctx context.Context, js string) (jsonv2.Value, error) {
+	if err := refuseRefs("the js", js); err != nil {
+		return nil, err
+	}
 	if p.OpenDialog() != nil {
 		return nil, ErrDialogOpen
 	}

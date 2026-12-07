@@ -324,7 +324,7 @@ func (s *Server) pageTool(ctx context.Context, b *browser.Browser, sess *session
 		}
 		snap.Turnstile = ts
 		snap.Recaptcha = rc
-		return withCaptcha(map[string]any{"text": snap.String(), "url": snap.URL, "title": snap.Title, "elements": len(snap.Elements)}, ts, rc), nil
+		return withCaptcha(map[string]any{"text": p.Redact(snap.String()), "url": p.Redact(snap.URL), "title": p.Redact(snap.Title), "elements": len(snap.Elements)}, ts, rc), nil
 	case "screenshot":
 		img, err := p.Screenshot(ctx, a.Full)
 		if err != nil {
@@ -346,7 +346,7 @@ func (s *Server) pageTool(ctx context.Context, b *browser.Browser, sess *session
 		}
 		ts := p.EnsureTurnstile(ctx)
 		rc := p.EnsureRecaptcha(ctx)
-		return withCaptcha(map[string]any{"value": json.RawMessage(orNull(v))}, ts, rc), nil
+		return withCaptcha(map[string]any{"value": json.RawMessage(orNull(p.RedactBytes(v)))}, ts, rc), nil
 	case "wait":
 		timeout := time.Duration(a.TimeoutMS) * time.Millisecond
 		if timeout <= 0 {
@@ -451,7 +451,7 @@ func (s *Server) pageTool(ctx context.Context, b *browser.Browser, sess *session
 		if a.Ref == "" {
 			return nil, errors.New("type: ref required (use keytype for the focused element)")
 		}
-		r, err = p.Type(ctx, a.Ref, a.Text, page.TypeOptions{Append: a.Append, Submit: a.Submit})
+		r, err = p.Type(ctx, a.Ref, a.Text, page.TypeOptions{Append: a.Append, Submit: a.Submit, Secret: s.secretFor(sess, a.Text)})
 	case "select":
 		r, err = p.Select(ctx, a.Ref, a.Values)
 	case "key":
@@ -491,6 +491,11 @@ func (s *Server) pageTool(ctx context.Context, b *browser.Browser, sess *session
 
 // reply adds tabs opened by the action and, if asked, a fresh snapshot.
 func (s *Server) reply(ctx context.Context, b *browser.Browser, sess *session, p *page.Page, r *page.Result, before []*target.Info, a Params, ts *turnstile.Status, rc *recaptcha.Status) (*ActionReply, error) {
+	// A page may echo a typed secret (a GET form puts it in the URL): scrub
+	// an exact echo from what the agent is told.
+	if r != nil {
+		r.URL, r.Title, r.Note = p.Redact(r.URL), p.Redact(r.Title), p.Redact(r.Note)
+	}
 	out := &ActionReply{Result: r}
 	if ts.Present() {
 		out.Turnstile = ts
@@ -506,7 +511,7 @@ func (s *Server) reply(ctx context.Context, b *browser.Browser, sess *session, p
 		if after, err := s.sessionPages(ctx, b, sess); err == nil {
 			for _, t := range after {
 				if !seen[t.TargetID] {
-					out.NewTabs = append(out.NewTabs, TabInfo{TargetID: string(t.TargetID), URL: t.URL, Title: t.Title})
+					out.NewTabs = append(out.NewTabs, TabInfo{TargetID: string(t.TargetID), URL: p.Redact(t.URL), Title: p.Redact(t.Title)})
 				}
 			}
 		}
@@ -516,7 +521,7 @@ func (s *Server) reply(ctx context.Context, b *browser.Browser, sess *session, p
 	}
 	if a.Snapshot && r.Dialog == nil {
 		if snap, err := p.Snapshot(ctx, page.SnapshotOptions{MaxElements: a.MaxElements, MaxText: a.MaxText}); err == nil {
-			out.Snapshot = snap.String()
+			out.Snapshot = p.Redact(snap.String())
 		}
 	}
 	return out, nil
