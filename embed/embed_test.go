@@ -181,3 +181,36 @@ func TestProfileHeadlessFromConfig(t *testing.T) {
 		}
 	}
 }
+
+// TestProfileShowCursorFromConfig: "show_cursor" in config.json is read per
+// profile, and Config.ShowCursor is accepted as the engine default.
+func TestProfileShowCursorFromConfig(t *testing.T) {
+	isolate(t)
+	home := t.TempDir()
+	cfg := `{"profiles": {
+  "default": {"show_cursor": true},
+  "quiet":   {"dir": "` + filepath.Join(home, "profiles", "quiet") + `", "show_cursor": false}
+}}`
+	if err := os.WriteFile(filepath.Join(home, "config.json"), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e := start(t, Config{Home: home, ShowCursor: true})
+	raw, err := e.Do(context.Background(), "", "profile", json.RawMessage(`{"action":"list"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var list []struct {
+		Name       string `json:"name"`
+		ShowCursor *bool  `json:"show_cursor"`
+	}
+	if err := json.Unmarshal(raw, &list); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]*bool{}
+	for _, p := range list {
+		got[p.Name] = p.ShowCursor
+	}
+	if got["default"] == nil || !*got["default"] || got["quiet"] == nil || *got["quiet"] || got["chrome"] != nil {
+		t.Fatalf("show_cursor by profile: %v %v %v", got["default"], got["quiet"], got["chrome"])
+	}
+}

@@ -16,6 +16,7 @@ import (
 	cdppage "github.com/chromedp/cdproto/page"
 	"github.com/chromedp/cdproto/runtime"
 
+	"github.com/barockok/brojev/internal/cursor"
 	"github.com/barockok/brojev/internal/keyboard"
 )
 
@@ -240,6 +241,7 @@ if(r.top<0||r.left<0||r.bottom>innerHeight||r.right>innerWidth)this.scrollIntoVi
 type point struct {
 	X, Y      float64
 	Tag, Type string
+	Rect      [4]float64 // the element's box in top-level viewport px (x, y, w, h)
 }
 
 // point readies ref for pointer input and returns a top-level point that
@@ -256,6 +258,8 @@ func (p *Page) point(ctx context.Context, r string, opts string) (*frame, int, p
 		Y      float64 `json:"y"`
 		Tag    string  `json:"tag"`
 		Type   string  `json:"type"`
+		// Rect is the element's box in its frame; the overlay outlines it.
+		Rect [4]float64 `json:"rect"`
 	}
 	if err := p.eval(ctx, f, fmt.Sprintf("__bj.prep(%d, %s)", id, opts), &res); err != nil {
 		return nil, 0, point{}, fmt.Errorf("%s: %w", r, err)
@@ -263,7 +267,8 @@ func (p *Page) point(ctx context.Context, r string, opts string) (*frame, int, p
 	if !res.OK {
 		return nil, 0, point{}, fmt.Errorf("%s: %s", r, res.Reason)
 	}
-	return f, id, point{X: res.X + o.X, Y: res.Y + o.Y, Tag: res.Tag, Type: res.Type}, nil
+	return f, id, point{X: res.X + o.X, Y: res.Y + o.Y, Tag: res.Tag, Type: res.Type,
+		Rect: [4]float64{res.Rect[0] + o.X, res.Rect[1] + o.Y, res.Rect[2], res.Rect[3]}}, nil
 }
 
 func (p *Page) mouse(ctx context.Context, typ input.DispatchMouseEventType, x, y float64, btn input.MouseButton, buttons, count int64) error {
@@ -296,6 +301,9 @@ func (p *Page) clickAt(ctx context.Context, x, y float64, o ClickOptions) error 
 	if err != nil {
 		return err
 	}
+	// Show the pointer arriving before anything is pressed (no-op when the
+	// overlay is off).
+	p.cursorMove(ctx, x, y)
 	kb := p.keyboard()
 	for _, m := range o.Modifiers {
 		if err := kb.Down(ctx, m); err != nil {
@@ -311,6 +319,7 @@ func (p *Page) clickAt(ctx context.Context, x, y float64, o ClickOptions) error 
 		return err
 	}
 	count := max(o.Count, 1)
+	p.cursorRipple(ctx, x, y, cursor.RippleKind(o.Button, count))
 	for i := 1; i <= count; i++ {
 		if err := p.mouse(ctx, input.DispatchMouseEventTypeMousePressed, x, y, btn, bits, int64(i)); err != nil {
 			return err
@@ -343,6 +352,7 @@ func (p *Page) Hover(ctx context.Context, r string) (*Result, error) {
 		return nil, err
 	}
 	return p.do(ctx, func(ctx context.Context) error {
+		p.cursorMove(ctx, pt.X, pt.Y)
 		return p.mouse(ctx, input.DispatchMouseEventTypeMouseMoved, pt.X, pt.Y, input.MouseButtonNone, 0, 0)
 	})
 }
@@ -369,12 +379,19 @@ func (p *Page) Type(ctx context.Context, r, text string, o TypeOptions) (*Result
 		if got != text {
 			return nil, fmt.Errorf("%s rejected value %q (format for %s inputs, e.g. date 2026-11-20, time 13:45)", r, text, pt.Type)
 		}
-		return p.do(ctx, func(context.Context) error { return nil })
+		// No keystrokes here, but the owner should still see the field used.
+		return p.do(ctx, func(ctx context.Context) error {
+			p.cursorMove(ctx, pt.X, pt.Y)
+			p.cursorRipple(ctx, pt.X, pt.Y, "left")
+			return nil
+		})
 	}
 	return p.do(ctx, func(ctx context.Context) error {
 		if err := p.clickAt(ctx, pt.X, pt.Y, ClickOptions{}); err != nil {
 			return err
 		}
+		p.cursorTyping(ctx, true, &pt.Rect)
+		defer p.cursorTyping(ctx, false, nil)
 		var focused bool
 		if err := p.eval(ctx, f, fmt.Sprintf("__bj.focusEl(%d, %v)", id, !o.Append), &focused); err != nil {
 			return err
@@ -405,6 +422,7 @@ func (p *Page) Select(ctx context.Context, r string, values []string) (*Result, 
 	if err != nil {
 		return nil, err
 	}
+	p.cursorAtRef(ctx, r) // treated as a click on the element
 	b, _ := jsonv2.Marshal(values)
 	var chosen []string
 	if err := p.eval(ctx, f, fmt.Sprintf("__bj.selectOptions(%d, %s)", id, b), &chosen); err != nil {
@@ -419,12 +437,20 @@ func (p *Page) Select(ctx context.Context, r string, values []string) (*Result, 
 
 // Key presses a key combo on the focused element, e.g. "Enter", "Meta+A".
 func (p *Page) Key(ctx context.Context, combo string) (*Result, error) {
-	return p.do(ctx, func(ctx context.Context) error { return p.keyboard().Press(ctx, combo) })
+	return p.do(ctx, func(ctx context.Context) error {
+		p.cursorTyping(ctx, true, nil)
+		defer p.cursorTyping(ctx, false, nil)
+		return p.keyboard().Press(ctx, combo)
+	})
 }
 
 // KeyType types text into the focused element key by key.
 func (p *Page) KeyType(ctx context.Context, text string) (*Result, error) {
-	return p.do(ctx, func(ctx context.Context) error { return p.keyboard().Type(ctx, text) })
+	return p.do(ctx, func(ctx context.Context) error {
+		p.cursorTyping(ctx, true, nil)
+		defer p.cursorTyping(ctx, false, nil)
+		return p.keyboard().Type(ctx, text)
+	})
 }
 
 // Scroll wheels by (dx, dy) over ref, or over the viewport center if ref is "".
@@ -482,6 +508,12 @@ func (p *Page) ScrollXY(ctx context.Context, x, y, dx, dy float64) (*Result, err
 			}
 		}
 		mods := p.keyboard().Modifiers()
+		p.cursorMove(ctx, x, y)
+		p.cursorScrollHint(ctx, dx, dy)
+		// A slow scroll (software rendering can take seconds to settle)
+		// outlasts the hint's own short life: show it again as the scroll
+		// ends, so it lingers briefly after the movement it describes.
+		defer p.cursorScrollHint(ctx, dx, dy)
 		// Move the pointer over the target first, as a real wheel would be.
 		if err := p.S.Call(ctx, "Input.dispatchMouseEvent", map[string]any{
 			"type": "mouseMoved", "x": x, "y": y, "modifiers": mods,
@@ -555,15 +587,25 @@ func (p *Page) DragXY(ctx context.Context, x1, y1, x2, y2 float64) (*Result, err
 		defer cancel()
 
 		left := input.MouseButtonLeft
+		p.cursorMove(ctx, x1, y1)
 		if err := p.mouse(ctx, input.DispatchMouseEventTypeMouseMoved, x1, y1, input.MouseButtonNone, 0, 0); err != nil {
 			return err
 		}
+		p.cursorRipple(ctx, x1, y1, "left") // the press
 		if err := p.mouse(ctx, input.DispatchMouseEventTypeMousePressed, x1, y1, left, 1, 1); err != nil {
 			return err
 		}
+		// With the overlay on, the pointer carries the held item to the drop
+		// point while the real moves are spread over the same time, so what
+		// is drawn and what the page receives stay together.
+		trip := p.cursorGo(ctx, x2, y2)
+		began := time.Now()
 		var data *input.DragData
 		const steps = 8
 		for i := 1; i <= steps; i++ {
+			if trip > 0 {
+				sleep(ctx, trip/steps)
+			}
 			x := x1 + (x2-x1)*float64(i)/steps
 			y := y1 + (y2-y1)*float64(i)/steps
 			if err := p.mouse(ctx, input.DispatchMouseEventTypeMouseMoved, x, y, left, 1, 0); err != nil {
@@ -599,7 +641,12 @@ func (p *Page) DragXY(ctx context.Context, x1, y1, x2, y2 float64) (*Result, err
 				}
 			}
 		}
-		return p.mouse(ctx, input.DispatchMouseEventTypeMouseReleased, x2, y2, left, 0, 1)
+		if rest := trip - time.Since(began); rest > 0 {
+			sleep(ctx, rest)
+		}
+		err := p.mouse(ctx, input.DispatchMouseEventTypeMouseReleased, x2, y2, left, 0, 1)
+		p.cursorRipple(ctx, x2, y2, "left") // the release
+		return err
 	})
 }
 
@@ -631,6 +678,7 @@ func (p *Page) Upload(ctx context.Context, r string, files []string) (*Result, e
 	}
 	isFile := node.Node != nil && strings.EqualFold(node.Node.NodeName, "input") && attr(node.Node.Attributes, "type") == "file"
 	if isFile {
+		p.cursorAtRef(ctx, r) // a hidden file input takes no pointer and is skipped
 		if _, err := cdproto.Call(ctx, f.sess, dom.SetFileInputFiles, dom.SetFileInputFilesParams{Files: abs, BackendNodeID: node.Node.BackendNodeID}); err != nil {
 			return nil, err
 		}
@@ -758,6 +806,7 @@ func (p *Page) Screenshot(ctx context.Context, full bool) ([]byte, error) {
 	if p.OpenDialog() != nil {
 		return nil, ErrDialogOpen
 	}
+	defer p.hideCursor(ctx)() // agents never see the overlay
 	q := int64(75)
 	res, err := cdproto.Call(ctx, p.S, cdppage.CaptureScreenshot, cdppage.CaptureScreenshotParams{
 		Format: cdppage.CaptureScreenshotFormatJpeg, Quality: &q, CaptureBeyondViewport: &full,
@@ -785,6 +834,7 @@ func (p *Page) ScreenshotClip(ctx context.Context, c Clip) ([]byte, error) {
 	if c.Scale <= 0 {
 		c.Scale = 1
 	}
+	defer p.hideCursor(ctx)()
 	yes := true
 	res, err := cdproto.Call(ctx, p.S, cdppage.CaptureScreenshot, cdppage.CaptureScreenshotParams{
 		Format: cdppage.CaptureScreenshotFormatPng,

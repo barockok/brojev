@@ -36,7 +36,22 @@ type Profile struct {
 	// when brojev launches that Chrome; one already running keeps its mode.
 	// Always nil on an attach-mode profile (see Effective).
 	Headless *bool `json:"headless,omitempty"`
-	Builtin  bool  `json:"builtin,omitempty"`
+	// ShowCursor draws a visible artificial pointer in the page while the
+	// agent acts, so the owner watching a headed window can follow along
+	// (package page, cursor.go). nil uses the engine default (off). It has no
+	// effect on a headless Chrome. Unlike Headless it is kept in attach mode:
+	// the user's real Chrome is a window someone may be watching.
+	ShowCursor *bool `json:"show_cursor,omitempty"`
+	Builtin    bool  `json:"builtin,omitempty"`
+}
+
+// CursorOr reports whether the pointer overlay is wanted on p, given the
+// engine-wide default def: p.ShowCursor when set, else def.
+func (p Profile) CursorOr(def bool) bool {
+	if p.ShowCursor != nil {
+		return *p.ShowCursor
+	}
+	return def
 }
 
 // HeadlessOr reports whether Chrome on p launches headless, given the
@@ -128,6 +143,7 @@ func (c *Config) All(home string) []Profile {
 				b.Attach = p.Attach
 			}
 			b.Headless = p.Headless
+			b.ShowCursor = p.ShowCursor
 			m[k] = b
 			continue
 		}
@@ -215,7 +231,7 @@ func (c *Config) Add(home string, p Profile) (Profile, error) {
 		if p.Dir != "" && p.Dir != b.Dir {
 			return Profile{}, fmt.Errorf("%q is built in; its dir cannot change (add a new name instead)", p.Name)
 		}
-		o := Profile{ChromeProfile: p.ChromeProfile, Attach: p.Attach, Headless: p.Headless}
+		o := Profile{ChromeProfile: p.ChromeProfile, Attach: p.Attach, Headless: p.Headless, ShowCursor: p.ShowCursor}
 		if p.Name == "chrome" {
 			o.Headless = nil // always attach mode
 		}

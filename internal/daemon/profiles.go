@@ -17,9 +17,10 @@ type ProfileParams struct {
 	Dir           string `json:"dir,omitempty"`
 	ChromeProfile string `json:"chromeProfile,omitempty"`
 	Attach        bool   `json:"attach,omitempty"`
-	Headless      *bool  `json:"headless,omitempty"` // on add: override the engine-wide headless default; absent keeps it
-	Quit          bool   `json:"quit,omitempty"`     // on use: also close the previous default profile's Chrome
-	Force         bool   `json:"force,omitempty"`    // on use with quit: close it even while other sessions work there
+	Headless      *bool  `json:"headless,omitempty"`    // on add: override the engine-wide headless default; absent keeps it
+	ShowCursor    *bool  `json:"show_cursor,omitempty"` // on add: draw a visible pointer while the agent acts (headed only); absent keeps the default (off)
+	Quit          bool   `json:"quit,omitempty"`        // on use: also close the previous default profile's Chrome
+	Force         bool   `json:"force,omitempty"`       // on use with quit: close it even while other sessions work there
 }
 
 type ProfileInfo struct {
@@ -79,7 +80,7 @@ func (s *Server) profileTool(ctx context.Context, req Request) (any, error) {
 		}
 		return map[string]any{"dir": dir, "chromeProfiles": subs}, nil
 	case "add":
-		p, err := cfg.Add(home, profile.Profile{Name: a.Name, Dir: a.Dir, ChromeProfile: a.ChromeProfile, Attach: a.Attach, Headless: a.Headless})
+		p, err := cfg.Add(home, profile.Profile{Name: a.Name, Dir: a.Dir, ChromeProfile: a.ChromeProfile, Attach: a.Attach, Headless: a.Headless, ShowCursor: a.ShowCursor})
 		if err != nil {
 			return nil, err
 		}

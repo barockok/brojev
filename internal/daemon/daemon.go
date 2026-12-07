@@ -73,6 +73,10 @@ type Server struct {
 	// profile's own "headless" in config.json overrides it (see
 	// profile.Profile.HeadlessOr).
 	Headless bool
+	// ShowCursor is the engine-wide default for the visible pointer overlay
+	// (see page.CursorConfig); a profile's "show_cursor" overrides it. Off by
+	// default, and it never draws in a headless Chrome.
+	ShowCursor bool
 	// NoEnvFile stops run from reading $BROJEV_HOME/env. An embedding program
 	// (package embed) passes its keys explicitly, and a file in its home must
 	// not silently add or change them between calls.
@@ -294,6 +298,7 @@ func (s *Server) linkForLocked(prof profile.Profile) (*link, error) {
 		// link was made: keep the latest, for the next launch. A Chrome
 		// already running on the dir keeps its mode.
 		ln.prof.Headless = prof.Headless
+		ln.prof.ShowCursor = prof.ShowCursor
 		return ln, nil
 	}
 	if n := s.linkSessionsLocked(ln, ""); n > 0 {
