@@ -283,3 +283,68 @@ func TestShowCursorAdd(t *testing.T) {
 		t.Fatalf("builtin default lost show_cursor: %+v", d)
 	}
 }
+
+// chrome and chrome_args come from config.json: an agent that adds the
+// profile again keeps them, an attach-mode profile drops them, and a
+// built-in default may set them.
+func TestLaunchSettings(t *testing.T) {
+	home := t.TempDir()
+	c := &Config{Profiles: map[string]Profile{
+		"brand-us": {Dir: filepath.Join(home, "us"), Chrome: "/usr/bin/brave-browser", ChromeArgs: []string{"--proxy-server=http://127.0.0.1:8001"}},
+		"default":  {ChromeArgs: []string{"--lang=en"}},
+		"real":     {Dir: filepath.Join(home, "real"), Attach: true, Chrome: "/usr/bin/x", ChromeArgs: []string{"--a"}},
+	}}
+	p, _ := c.Get(home, "brand-us")
+	if p.Chrome != "/usr/bin/brave-browser" || len(p.ChromeArgs) != 1 {
+		t.Errorf("brand-us = %+v", p)
+	}
+	if d, _ := c.Get(home, "default"); len(d.ChromeArgs) != 1 {
+		t.Errorf("default = %+v", d)
+	}
+	if r, _ := c.Get(home, "real"); r.Chrome != "" || r.ChromeArgs != nil {
+		t.Errorf("attach profile keeps launch settings: %+v", r)
+	}
+	// What the profile tool's add passes: no launch settings.
+	got, err := c.Add(home, Profile{Name: "brand-us", Dir: filepath.Join(home, "us")})
+	if err != nil || got.Chrome != "/usr/bin/brave-browser" || len(got.ChromeArgs) != 1 {
+		t.Errorf("re-add = %+v, %v", got, err)
+	}
+	got, err = c.Add(home, Profile{Name: "default"})
+	if err != nil || len(got.ChromeArgs) != 1 {
+		t.Errorf("re-add default = %+v, %v", got, err)
+	}
+}
+
+func TestCheckLaunch(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "browser")
+	if err := os.WriteFile(exe, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	plain := filepath.Join(dir, "plain")
+	if err := os.WriteFile(plain, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		p    Profile
+		want string
+	}{
+		{Profile{Name: "a", Chrome: exe, ChromeArgs: []string{"--proxy-server=http://127.0.0.1:8001", "--disable-quic"}}, ""},
+		{Profile{Name: "a"}, ""},
+		{Profile{Name: "a", Chrome: "brave-browser"}, "absolute path"},
+		{Profile{Name: "a", Chrome: filepath.Join(dir, "missing")}, "no such file"},
+		{Profile{Name: "a", Chrome: plain}, "not an executable"},
+		{Profile{Name: "a", Chrome: dir}, "not an executable"},
+		{Profile{Name: "a", ChromeArgs: []string{"proxy"}}, "not a --flag"},
+		{Profile{Name: "a", ChromeArgs: []string{"--user-data-dir=/tmp/x"}}, "--user-data-dir"},
+		{Profile{Name: "a", ChromeArgs: []string{"--remote-debugging-port=9222"}}, "--remote-debugging-port"},
+		{Profile{Name: "a", ChromeArgs: []string{"--remote-debugging-address=0.0.0.0"}}, "--remote-debugging-address"},
+		{Profile{Name: "a", ChromeArgs: []string{"--headless=new"}}, "--headless"},
+	}
+	for _, tt := range tests {
+		err := tt.p.CheckLaunch()
+		if tt.want == "" && err != nil || tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want)) {
+			t.Errorf("%+v: err = %v, want %q", tt.p, err, tt.want)
+		}
+	}
+}

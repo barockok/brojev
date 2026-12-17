@@ -145,6 +145,10 @@ type Options struct {
 	Attach bool
 	// ProfileDirectory picks a person inside Profile ("Default", "Profile 3").
 	ProfileDirectory string
+	// Binary is the browser to launch; empty uses Find. Args are extra
+	// flags, added after $BROJEV_CHROME_ARGS. Both come from the profile.
+	Binary string
+	Args   []string
 }
 
 // Ensure returns the endpoint of a Chrome running on Profile, launching one
@@ -154,9 +158,12 @@ func Ensure(ctx context.Context, o Options) (endpoint string, launched bool, err
 	if ep, err := ActiveEndpoint(o.Profile); err == nil {
 		return ep, false, nil
 	}
-	bin, err := Find()
-	if err != nil {
-		return "", false, err
+	bin := o.Binary
+	if bin == "" {
+		var err error
+		if bin, err = Find(); err != nil {
+			return "", false, err
+		}
 	}
 	if err := os.MkdirAll(o.Profile, 0o700); err != nil {
 		return "", false, err
@@ -186,8 +193,10 @@ func Ensure(ctx context.Context, o Options) (endpoint string, launched bool, err
 		// Chrome refuses to start as root with its sandbox (typical in containers)
 		args = append(args, "--no-sandbox")
 	}
-	// Extra flags, space separated (diagnostics, site-specific needs)
+	// Extra flags, space separated (diagnostics, site-specific needs), then
+	// the profile's own, so a profile can override a global one.
 	args = append(args, strings.Fields(os.Getenv("BROJEV_CHROME_ARGS"))...)
+	args = append(args, o.Args...)
 	args = append(args, "about:blank")
 
 	cmd := exec.Command(bin, args...)

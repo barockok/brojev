@@ -304,6 +304,7 @@ func (s *Server) linkForLocked(prof profile.Profile) (*link, error) {
 		// already running on the dir keeps its mode.
 		ln.prof.Headless = prof.Headless
 		ln.prof.ShowCursor = prof.ShowCursor
+		ln.prof.Chrome, ln.prof.ChromeArgs = prof.Chrome, prof.ChromeArgs
 		return ln, nil
 	}
 	if n := s.linkSessionsLocked(ln, ""); n > 0 {
@@ -355,6 +356,9 @@ func (s *Server) conn(ctx context.Context, ln *link) (*browser.Browser, error) {
 	attach := prof.Attach
 	// The profile's headless setting is read here, at launch: an already
 	// running Chrome on the dir is reattached in whatever mode it runs.
+	if err := prof.CheckLaunch(); err != nil {
+		return nil, err
+	}
 	ep, launched, err := chrome.Ensure(ctx, s.chromeOptions(prof))
 	if err != nil {
 		return nil, err
@@ -383,7 +387,8 @@ func (s *Server) conn(ctx context.Context, ln *link) (*browser.Browser, error) {
 // chromeOptions are the launch options for the Chrome of prof: the
 // profile's own headless setting when it has one, else Server.Headless.
 func (s *Server) chromeOptions(prof profile.Profile) chrome.Options {
-	return chrome.Options{Profile: prof.Dir, ProfileDirectory: prof.ChromeProfile, Headless: prof.HeadlessOr(s.Headless), Log: chromeLog(), Attach: prof.Attach}
+	return chrome.Options{Profile: prof.Dir, ProfileDirectory: prof.ChromeProfile, Headless: prof.HeadlessOr(s.Headless), Log: chromeLog(), Attach: prof.Attach,
+		Binary: prof.Chrome, Args: prof.ChromeArgs}
 }
 
 // connExternalLocked attaches to the Chrome at base, resolving its endpoint

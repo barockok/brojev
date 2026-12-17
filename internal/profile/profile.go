@@ -42,7 +42,54 @@ type Profile struct {
 	// effect on a headless Chrome. Unlike Headless it is kept in attach mode:
 	// the user's real Chrome is a window someone may be watching.
 	ShowCursor *bool `json:"show_cursor,omitempty"`
-	Builtin    bool  `json:"builtin,omitempty"`
+	// Chrome is the browser binary for this profile (any Chromium-based
+	// browser), overriding $BROJEV_CHROME and the usual install locations.
+	// ChromeArgs are extra flags for it, added after $BROJEV_CHROME_ARGS.
+	// Both are read from config.json, which the owner or an embedding
+	// program writes; the profile tool never sets them, and an agent that
+	// adds a profile again keeps them. They apply when brojev launches the
+	// Chrome; one already running keeps its flags. An attach-mode profile
+	// joins a running Chrome, so both are dropped there (see effective).
+	Chrome     string   `json:"chrome,omitempty"`
+	ChromeArgs []string `json:"chrome_args,omitempty"`
+	Builtin    bool     `json:"builtin,omitempty"`
+}
+
+// reservedFlags are the Chrome flags brojev sets itself. A profile's
+// chrome_args cannot set them: a second --user-data-dir or debugging flag
+// would point the launch at another data dir or expose the debug port, and
+// headless is the profile's own headless setting.
+var reservedFlags = []string{"--user-data-dir", "--profile-directory", "--remote-debugging-port",
+	"--remote-debugging-pipe", "--remote-debugging-address", "--remote-allow-origins", "--headless"}
+
+// CheckLaunch checks the profile's own launch settings: Chrome, when set,
+// is an absolute path to an executable file, and ChromeArgs are flags that
+// do not touch what brojev sets itself.
+func (p Profile) CheckLaunch() error {
+	if p.Chrome != "" {
+		if !filepath.IsAbs(p.Chrome) {
+			return fmt.Errorf("profile %q: chrome %q must be an absolute path", p.Name, p.Chrome)
+		}
+		st, err := os.Stat(p.Chrome)
+		if err != nil {
+			return fmt.Errorf("profile %q: chrome: %w", p.Name, err)
+		}
+		if st.IsDir() || st.Mode().Perm()&0o111 == 0 {
+			return fmt.Errorf("profile %q: chrome %s is not an executable file", p.Name, p.Chrome)
+		}
+	}
+	for _, a := range p.ChromeArgs {
+		if !strings.HasPrefix(a, "--") {
+			return fmt.Errorf("profile %q: chrome_args entry %q is not a --flag", p.Name, a)
+		}
+		name, _, _ := strings.Cut(a, "=")
+		for _, r := range reservedFlags {
+			if name == r {
+				return fmt.Errorf("profile %q: chrome_args cannot set %s, which brojev sets itself", p.Name, r)
+			}
+		}
+	}
+	return nil
 }
 
 // CursorOr reports whether the pointer overlay is wanted on p, given the
@@ -69,6 +116,7 @@ func (p Profile) HeadlessOr(def bool) bool {
 func (p Profile) effective() Profile {
 	if p.Attach {
 		p.Headless = nil
+		p.Chrome, p.ChromeArgs = "", nil
 	}
 	return p
 }
@@ -144,6 +192,7 @@ func (c *Config) All(home string) []Profile {
 			}
 			b.Headless = p.Headless
 			b.ShowCursor = p.ShowCursor
+			b.Chrome, b.ChromeArgs = p.Chrome, p.ChromeArgs
 			m[k] = b
 			continue
 		}
@@ -232,6 +281,9 @@ func (c *Config) Add(home string, p Profile) (Profile, error) {
 			return Profile{}, fmt.Errorf("%q is built in; its dir cannot change (add a new name instead)", p.Name)
 		}
 		o := Profile{ChromeProfile: p.ChromeProfile, Attach: p.Attach, Headless: p.Headless, ShowCursor: p.ShowCursor}
+		if old, ok := c.Profiles[p.Name]; ok {
+			o.Chrome, o.ChromeArgs = old.Chrome, old.ChromeArgs // owner-set launch settings stay
+		}
 		if p.Name == "chrome" {
 			o.Headless = nil // always attach mode
 		}
@@ -256,6 +308,9 @@ func (c *Config) Add(home string, p Profile) (Profile, error) {
 		}
 	}
 	p.Builtin = false
+	if old, ok := c.Profiles[p.Name]; ok && p.Chrome == "" && p.ChromeArgs == nil {
+		p.Chrome, p.ChromeArgs = old.Chrome, old.ChromeArgs // owner-set launch settings stay
+	}
 	p = p.effective()
 	stored := p
 	stored.Name = ""
