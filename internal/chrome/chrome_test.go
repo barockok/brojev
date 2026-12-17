@@ -2,8 +2,11 @@ package chrome
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -102,5 +105,52 @@ func TestEndpointFromURLRedactsCredentials(t *testing.T) {
 	}
 	if got := RedactURL("http://a:b@h:1/x"); got != "http://redacted@h:1/x" {
 		t.Fatalf("RedactURL = %q", got)
+	}
+}
+
+// A profile's own binary and flags are used for its launch: the binary
+// instead of Find, the flags after $BROJEV_CHROME_ARGS.
+func TestEnsureUsesProfileBinaryAndArgs(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	_, port, _ := net.SplitHostPort(ln.Addr().String())
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "fake-browser")
+	script := "#!/bin/sh\nfor a; do case \"$a\" in --user-data-dir=*) d=\"${a#--user-data-dir=}\";; esac; done\n" +
+		"printf '%s\\n' \"$@\" > \"$d/args.txt\"\nprintf '%s\\n/devtools/browser/x\\n' \"$FAKE_PORT\" > \"$d/DevToolsActivePort\"\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_PORT", port)
+	t.Setenv("BROJEV_CHROME", "/nonexistent/should-not-be-used")
+	t.Setenv("BROJEV_CHROME_ARGS", "--lang=en --proxy-server=global:1")
+	prof := filepath.Join(dir, "prof")
+	ep, launched, err := Ensure(context.Background(), Options{Profile: prof, Headless: true, Binary: bin,
+		Args: []string{"--proxy-server=http://127.0.0.1:8001", "--disable-quic"}})
+	if err != nil || !launched || !strings.HasSuffix(ep, "/devtools/browser/x") {
+		t.Fatalf("Ensure = %q, %v, %v", ep, launched, err)
+	}
+	b, err := os.ReadFile(filepath.Join(prof, "args.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := strings.Split(strings.TrimSpace(string(b)), "\n")
+	idx := func(s string) int {
+		for i, a := range args {
+			if a == s {
+				return i
+			}
+		}
+		return -1
+	}
+	global, own := idx("--proxy-server=global:1"), idx("--proxy-server=http://127.0.0.1:8001")
+	if global < 0 || own < 0 || own < global || idx("--disable-quic") < 0 || idx("--lang=en") < 0 {
+		t.Errorf("args = %q", args)
+	}
+	if args[len(args)-1] != "about:blank" {
+		t.Errorf("about:blank must stay last: %q", args)
 	}
 }

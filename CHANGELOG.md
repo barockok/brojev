@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Per-profile launch settings: a profile in `config.json` may set `chrome` (the browser binary, any Chromium-based browser such as Brave) and `chrome_args` (extra flags, such as `--proxy-server=...`). They override `$BROJEV_CHROME` and add to `$BROJEV_CHROME_ARGS` for that profile only, so each profile can use its own browser and network. Only the owner or an embedding program sets them: the `profile` tool's `add` cannot, and adding a profile again keeps them. They are dropped on an attach-mode profile, which joins a running Chrome.
+- Before launching, brojev refuses a `chrome` that is not an absolute path to an executable file, and `chrome_args` that set flags brojev sets itself (`--user-data-dir`, `--profile-directory`, `--remote-debugging-*`, `--remote-allow-origins`, `--headless`).
+
 ## v0.16.0
 
 ### Added
